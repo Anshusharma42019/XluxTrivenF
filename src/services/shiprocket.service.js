@@ -2,6 +2,89 @@ import api from '../api';
 
 const BASE = '/shiprocket';
 
+const srCacheMap = new Map();
+const inFlightMap = new Map();
+const SR_SWR_PREFIX = 'sr_swr_';
+
+function readStorage(key) {
+  try {
+    const raw = sessionStorage.getItem(SR_SWR_PREFIX + key);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeStorage(key, data, timestamp) {
+  try {
+    sessionStorage.setItem(SR_SWR_PREFIX + key, JSON.stringify({ data, timestamp }));
+  } catch (_) {
+    try {
+      Object.keys(sessionStorage).forEach(k => {
+        if (k.startsWith(SR_SWR_PREFIX)) sessionStorage.removeItem(k);
+      });
+      sessionStorage.setItem(SR_SWR_PREFIX + key, JSON.stringify({ data, timestamp }));
+    } catch (__) {}
+  }
+}
+
+export const clearShiprocketCache = () => {
+  srCacheMap.clear();
+  inFlightMap.clear();
+  try {
+    Object.keys(sessionStorage).forEach(k => {
+      if (k.startsWith(SR_SWR_PREFIX)) sessionStorage.removeItem(k);
+    });
+  } catch (_) {}
+};
+
+function cachedSrGet(url, params = {}, options = {}) {
+  const { bypass = false, ttl = 60000, staleTime = 20000 } = options;
+  const queryString = new URLSearchParams(params).toString();
+  const cacheKey = queryString ? `${url}?${queryString}` : url;
+  const now = Date.now();
+
+  let cached = srCacheMap.get(cacheKey);
+  if (!cached) {
+    const stored = readStorage(cacheKey);
+    if (stored) {
+      cached = stored;
+      srCacheMap.set(cacheKey, stored);
+    }
+  }
+
+  if (!bypass && cached && (now - cached.timestamp < ttl)) {
+    if (now - cached.timestamp > staleTime && !inFlightMap.has(cacheKey)) {
+      const bgPromise = api.get(url, { params })
+        .then(r => {
+          srCacheMap.set(cacheKey, { data: r.data, timestamp: Date.now() });
+          writeStorage(cacheKey, r.data, Date.now());
+          return r;
+        })
+        .catch(() => {})
+        .finally(() => inFlightMap.delete(cacheKey));
+      inFlightMap.set(cacheKey, bgPromise);
+    }
+    return Promise.resolve({ data: cached.data });
+  }
+
+  if (!bypass && inFlightMap.has(cacheKey)) {
+    return inFlightMap.get(cacheKey);
+  }
+
+  const promise = api.get(url, { params })
+    .then(r => {
+      srCacheMap.set(cacheKey, { data: r.data, timestamp: Date.now() });
+      writeStorage(cacheKey, r.data, Date.now());
+      return r;
+    })
+    .finally(() => inFlightMap.delete(cacheKey));
+
+  inFlightMap.set(cacheKey, promise);
+  return promise;
+}
+
 // ── Token management ──────────────────────────────────────────────────────────
 const TOKEN_KEY = 'sr_token';
 const TOKEN_EXP_KEY = 'sr_token_exp';
@@ -36,24 +119,24 @@ export const createOrder = (body) => api.post(`${BASE}/orders/create/adhoc`, bod
 export const updateOrder = (body) => api.post(`${BASE}/orders/update/adhoc`, body);
 export const cancelOrders = (ids) => api.post(`${BASE}/orders/cancel`, { ids });
 export const deleteLocalOrder = (id) => api.delete(`${BASE}/orders/delete/${id}`);
-export const getOrders = (params) => api.get(`${BASE}/orders`, { params });
-export const getDeliveredOrders = (params) => api.get(`${BASE}/orders/delivered`, { params });
+export const getOrders = (params, refresh = false) => cachedSrGet(`${BASE}/orders`, params, { bypass: refresh });
+export const getDeliveredOrders = (params, refresh = false) => cachedSrGet(`${BASE}/orders/delivered`, params, { bypass: refresh });
 export const getDeliveredOrdersFromSchema = (params) => api.get(`${BASE}/orders/delivered-schema`, { params });
 export const getInTransitOrdersFromSchema = (params) => api.get(`${BASE}/orders/in-transit-schema`, { params });
 export const getDeliveredOrdersLive = () => api.get(`${BASE}/orders/delivered-live`);
-export const getDeliveredStats = (params) => api.get(`${BASE}/orders/delivered-stats`, { params });
+export const getDeliveredStats = (params, refresh = false) => cachedSrGet(`${BASE}/orders/delivered-stats`, params, { bypass: refresh });
 export const getStatusOrders = (params) => api.get(`${BASE}/orders/status-details`, { params });
 export const getLocalOrderLookup = (params) => api.get(`${BASE}/orders/local-lookup`, { params });
-export const syncShiprocket = () => api.post(`${BASE}/orders/sync`);
+export const syncShiprocket = () => { clearShiprocketCache(); return api.post(`${BASE}/orders/sync`); };
 export const backfillDeliveredAt = () => api.post(`${BASE}/orders/backfill-delivered`);
 export const debugOrderFields = () => api.get(`${BASE}/orders/debug-fields`);
 export const getOrder = (id) => api.get(`${BASE}/orders/show/${id}`);
 export const getFollowupCommissionSettings = () => api.get('/commission/settings');
 export const updateFollowupCommissionSettings = (body) => api.put('/commission/settings', body);
 export const getOrderActivity = (id) => api.get(`${BASE}/orders/${id}/notes`);
-export const sendToVerification = (id, body = {}) => api.post(`${BASE}/orders/${id}/send-to-verification`, body);
-export const getStaffCommissions = (params) => api.get('/commission/reorder', { params });
-export const getCommissionRecords = (params) => api.get('/commission/records', { params });
+export const sendToVerification = (id, body = {}) => { clearShiprocketCache(); return api.post(`${BASE}/orders/${id}/send-to-verification`, body); };
+export const getStaffCommissions = (params, refresh = false) => cachedSrGet('/commission/reorder', params, { bypass: refresh });
+export const getCommissionRecords = (params, refresh = false) => cachedSrGet('/commission/records', params, { bypass: refresh });
 export const getStaffCommissionRecordSummary = (params) => api.get('/commission/records/staff-summary', { params });
 export const markStaffCommissionRecordsPaid = (staffId, body) => api.post(`/commission/records/staff/${staffId}/pay-all`, body);
 export const markCommissionRecordPaid = (id) => api.patch(`/commission/records/${id}/pay`);

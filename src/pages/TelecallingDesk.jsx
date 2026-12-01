@@ -140,9 +140,10 @@ export default function TelecallingDesk() {
         endDate,
         department: deptFilter !== 'all' ? deptFilter : undefined,
       });
-      if (res.data?.data) {
-        setSummary(res.data.data.summary || {});
-        setLeaderboard(res.data.data.leaderboard || []);
+      const data = res?.data?.data !== undefined ? res.data.data : (res?.data !== undefined ? res.data : res);
+      if (data) {
+        setSummary(data.summary || {});
+        setLeaderboard(data.leaderboard || []);
       }
     } catch (err) {
       console.error('[TelecallingDesk] Error fetching stats:', err);
@@ -158,9 +159,10 @@ export default function TelecallingDesk() {
         department: deptFilter !== 'all' ? deptFilter : undefined,
         search: search.trim() || undefined,
       });
-      if (res.data?.data) {
-        setLogs(res.data.data.logs || []);
-        setTotalLogs(res.data.data.total || 0);
+      const data = res?.data?.data !== undefined ? res.data.data : (res?.data !== undefined ? res.data : res);
+      if (data) {
+        setLogs(data.logs || []);
+        setTotalLogs(data.total || 0);
       }
     } catch (err) {
       console.error('[TelecallingDesk] Error fetching logs:', err);
@@ -171,8 +173,9 @@ export default function TelecallingDesk() {
   const loadMissed = useCallback(async () => {
     try {
       const res = await callSvc.getPendingMissedCalls({ page: 1, limit: 50 });
-      if (res.data?.data) {
-        setMissedCalls(res.data.data.logs || []);
+      const data = res?.data?.data !== undefined ? res.data.data : (res?.data !== undefined ? res.data : res);
+      if (data) {
+        setMissedCalls(data.logs || []);
       }
     } catch (err) {
       console.error('[TelecallingDesk] Error fetching missed calls:', err);
@@ -187,8 +190,9 @@ export default function TelecallingDesk() {
         limit: 50,
         isDuplicate: true,
       });
-      if (res.data?.data) {
-        setDuplicates(res.data.data.logs || []);
+      const data = res?.data?.data !== undefined ? res.data.data : (res?.data !== undefined ? res.data : res);
+      if (data) {
+        setDuplicates(data.logs || []);
       }
     } catch (err) {
       console.error('[TelecallingDesk] Error fetching duplicates:', err);
@@ -203,7 +207,7 @@ export default function TelecallingDesk() {
 
   useEffect(() => {
     if (timeFilter === 'custom' && (!mainCustomStart || !mainCustomEnd)) return;
-    setLoading(true);
+    if (!leaderboard || leaderboard.length === 0) setLoading(true);
     refreshAll().finally(() => setLoading(false));
 
     // Auto-refresh every 30s so Admin CRM always stays updated with staff calls
@@ -261,20 +265,22 @@ export default function TelecallingDesk() {
         }),
       ]);
 
-      if (res.data?.data) {
-        let list = res.data.data.logs || [];
+      const resData = res?.data?.data !== undefined ? res.data.data : (res?.data !== undefined ? res.data : res);
+      if (resData) {
+        let list = resData.logs || [];
         if (filterType === 'outgoing_connected') {
           list = list.filter((l) => l.duration > 0);
         } else if (filterType === 'outgoing_cnp') {
           list = list.filter((l) => l.duration === 0);
         }
         setStaffLogs(list);
-        setStaffLogsTotal(res.data.data.total || 0);
+        setStaffLogsTotal(resData.total || 0);
         setStaffLogsPage(pageNum);
       }
 
-      if (statsRes.data?.data?.summary) {
-        const s = statsRes.data.data.summary;
+      const statsData = statsRes?.data?.data !== undefined ? statsRes.data.data : (statsRes?.data !== undefined ? statsRes.data : statsRes);
+      if (statsData?.summary) {
+        const s = statsData.summary;
         const dialedCalls = s.dialedCalls !== undefined ? s.dialedCalls : ((s.connectedCalls || 0) + (s.cnpCalls || 0));
         const avgDuration = s.connectedCalls > 0 ? Math.round((s.totalTalkTime || 0) / s.connectedCalls) : 0;
         setStaffStats({

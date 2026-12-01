@@ -3,7 +3,7 @@ import { useToast } from '../context/ToastContext';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
-import { getLeads, getLead, createLead, updateLead, deleteLead, assignLead, addLeadNote, deleteLeadNote, markCNP, createCallAgain, distributeUnassigned, distributeAbsentSalesLeads, sendLeadWhatsApp } from '../services/lead.service';
+import { getLeads, getCachedLeads, getLead, createLead, updateLead, deleteLead, assignLead, addLeadNote, deleteLeadNote, markCNP, createCallAgain, distributeUnassigned, distributeAbsentSalesLeads, sendLeadWhatsApp } from '../services/lead.service';
 import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import { getUsers } from '../services/user.service';
 import Modal from '../components/ui/Modal';
@@ -44,8 +44,15 @@ const inputCls = "w-full border border-gray-200 rounded-xl px-4 py-2.5 text-sm b
 export default function Leads() {
   const { user } = useAuth();
   const { t } = useLanguage();
-  const [data, setData] = useState({ leads: [], total: 0, totalPages: 1 });
   const today = new Date().toISOString().split('T')[0];
+  const initialCachedLeads = getCachedLeads({ page: 1, limit: 15, dateFrom: today, dateTo: today, status: 'new' });
+  const [data, setData] = useState(() => {
+    if (!initialCachedLeads) return { leads: [], total: 0, totalPages: 1 };
+    return {
+      ...initialCachedLeads,
+      leads: (initialCachedLeads.leads || []).filter(lead => !HIDDEN_LEAD_LIST_STATUSES.has(lead.status)),
+    };
+  });
   const [filters, setFilters] = useState({ search: '', dateFrom: today, dateTo: today, status: 'new', datePreset: 'today', page: 1, department: '' });
   const [searchInput, setSearchInput] = useState('');
   const searchDebounceRef = useRef(null);
@@ -55,7 +62,7 @@ export default function Leads() {
   const [form, setForm] = useState(EMPTY);
   const [assignTo, setAssignTo] = useState('');
   const [loading, setLoading] = useState(false);
-  const [pageLoading, setPageLoading] = useState(true);
+  const [pageLoading, setPageLoading] = useState(!initialCachedLeads);
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState('');
   const [isCreating, setIsCreating] = useState(false);
@@ -78,18 +85,25 @@ export default function Leads() {
   const fileInputRef = useRef(null);
 
   const load = useCallback(async (silent = false) => {
-    if (!silent) {
+    const params = { page: filters.page, limit: 15 };
+    if (filters.search) params.search = filters.search;
+    if (filters.dateFrom) params.dateFrom = filters.dateFrom;
+    if (filters.dateTo) params.dateTo = filters.dateTo;
+    if (filters.status) params.status = filters.status;
+    if (filters.department) params.department = filters.department;
+
+    const cached = getCachedLeads(params);
+    if (cached && !silent) {
+      setData({
+        ...cached,
+        leads: (cached.leads || []).filter(lead => !HIDDEN_LEAD_LIST_STATUSES.has(lead.status)),
+      });
+      setPageLoading(false);
+    } else if (!silent && (!data?.leads || data.leads.length === 0)) {
       setPageLoading(true);
       setLoadError('');
     }
     try {
-      const params = { page: filters.page, limit: 15 };
-      if (filters.search) params.search = filters.search;
-      if (filters.dateFrom) params.dateFrom = filters.dateFrom;
-      if (filters.dateTo) params.dateTo = filters.dateTo;
-      if (filters.status) params.status = filters.status;
-      if (filters.department) params.department = filters.department;
-
       const res = await getLeads(params);
       const nextData = res || { leads: [], total: 0, totalPages: 1 };
       setData({

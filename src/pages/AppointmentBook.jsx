@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { getAppointments, createAppointment, updateAppointment, deleteAppointment, searchByPhone, getAvailability, getBookedSlots, addFieldNote } from '../services/appointment.service';
+import { getAppointments, getCachedAppointments, createAppointment, updateAppointment, deleteAppointment, searchByPhone, getAvailability, getBookedSlots, addFieldNote } from '../services/appointment.service';
 import { getUsers } from '../services/user.service';
 import Modal from '../components/ui/Modal';
 import { useSearchParams } from 'react-router-dom';
@@ -204,8 +204,17 @@ export default function AppointmentBook() {
   const { user } = useAuth();
   const canManage = user?.role === 'admin' || user?.role === 'manager' || user?.role === 'staff';
 
-  const [data, setData] = useState({ appointments: [], total: 0, totalPages: 1 });
   const today = new Date().toISOString().split('T')[0];
+  const initialApptParams = {
+    page: 1,
+    limit: 20,
+    dateFrom: today,
+    dateTo: today,
+    ...(user?.role === 'doctor' ? { doctorName: user.name } : {}),
+    excludeStatus: 'completed,cancelled,no_show',
+  };
+  const initialCachedAppts = getCachedAppointments(initialApptParams);
+  const [data, setData] = useState(() => initialCachedAppts || { appointments: [], total: 0, totalPages: 1 });
   const [filters, setFilters] = useState({ search: '', dateFrom: today, dateTo: today, status: '', page: 1, department: '' });
   const [activeTab, setActiveTab] = useState('all'); // 'all' | 'completed' | 'cancelled' | 'no_show'
   const [activePreset, setActivePreset] = useState('today');
@@ -216,7 +225,7 @@ export default function AppointmentBook() {
   const [form, setForm] = useState(EMPTY);
   const [isCreating, setIsCreating] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [pageLoading, setPageLoading] = useState(true);
+  const [pageLoading, setPageLoading] = useState(!initialCachedAppts);
   const [error, setError] = useState('');
   const [salesUsers, setSalesUsers] = useState([]);
   const [doctors, setDoctors] = useState([]);
@@ -246,6 +255,11 @@ export default function AppointmentBook() {
       else params.status = filters.status || undefined;
       if (!params.status) delete params.status;
       if (activeTab === 'all' && !filters.status) params.excludeStatus = 'completed,cancelled,no_show';
+      const cached = getCachedAppointments(params);
+      if (cached) {
+        setData(cached);
+        setPageLoading(false);
+      }
       const res = await getAppointments(params);
       setData(res || { appointments: [], total: 0, totalPages: 1 });
     } catch (err) {

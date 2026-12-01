@@ -2,7 +2,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import * as svc from '../services/attendance.service';
 import { fetchAllStaffCommissions, saveCommissionOverride as dashboardSaveOverride, fetchUnassignedOrders, assignOrder } from '../services/dashboard.service';
-import { getUsers } from '../services/user.service';
+import { getUsers, getCachedUsers } from '../services/user.service';
 import Modal from '../components/ui/Modal';
 import { useToast } from '../context/ToastContext';
 
@@ -417,9 +417,23 @@ function StaffAttendance() {
 
 /* ─── Admin View ─── */
 function AdminAttendance() {
-  const [users, setUsers] = useState([]);
-  const [records, setRecords] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [users, setUsers] = useState(() => {
+    const initUsers = getCachedUsers({ limit: 1000 });
+    return (initUsers?.results || []).filter(u => u.role !== 'admin');
+  });
+  const [records, setRecords] = useState(() => {
+    const d0 = new Date(); d0.setHours(0, 0, 0, 0);
+    const d1 = new Date(); d1.setHours(23, 59, 59, 999);
+    const initAtt = svc.getCachedAttendanceItem('/attendance', { startDate: d0.toISOString(), endDate: d1.toISOString(), limit: 1000 });
+    return initAtt?.results || [];
+  });
+  const [loading, setLoading] = useState(() => {
+    const d0 = new Date(); d0.setHours(0, 0, 0, 0);
+    const d1 = new Date(); d1.setHours(23, 59, 59, 999);
+    const initUsers = getCachedUsers({ limit: 1000 });
+    const initAtt = svc.getCachedAttendanceItem('/attendance', { startDate: d0.toISOString(), endDate: d1.toISOString(), limit: 1000 });
+    return !(initUsers && initAtt);
+  });
   const [logsModalType, setLogsModalType] = useState(null); // 'all' | 'working' | 'completed' | 'absent'
   const [logsMonth, setLogsMonth] = useState({ month: new Date().getMonth(), year: new Date().getFullYear() });
   const [logsData, setLogsData] = useState([]);
@@ -432,7 +446,10 @@ function AdminAttendance() {
   const [selectedUser, setSelectedUser] = useState(null);
   const [userRecords, setUserRecords] = useState([]);
   const [modalLoading, setModalLoading] = useState(false);
-  const [commData, setCommData] = useState(null);
+  const [commData, setCommData] = useState(() => {
+    const n = new Date();
+    return svc.getCachedAttendanceItem('/dashboard/all-staff-commissions', { month: n.getMonth(), year: n.getFullYear() });
+  });
   const [commMonth, setCommMonth] = useState({ month: now.getMonth(), year: now.getFullYear() });
   const [commLoading, setCommLoading] = useState(false);
   const [showCommission, setShowCommission] = useState(true);
@@ -445,13 +462,22 @@ function AdminAttendance() {
 
 
   const load = useCallback(async () => {
-    setLoading(true);
+    const todayStart = new Date(); todayStart.setHours(0,0,0,0);
+    const todayEnd = new Date(); todayEnd.setHours(23,59,59,999);
+    const attParams = { startDate: todayStart.toISOString(), endDate: todayEnd.toISOString(), limit: 1000 };
+    const cachedU = getCachedUsers({ limit: 1000 });
+    const cachedA = svc.getCachedAttendanceItem('/attendance', attParams);
+    if (cachedU && cachedA) {
+      setUsers((cachedU.results || []).filter(u => u.role !== 'admin'));
+      setRecords(cachedA.results || []);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     try {
-      const todayStart = new Date(); todayStart.setHours(0,0,0,0);
-      const todayEnd = new Date(); todayEnd.setHours(23,59,59,999);
       const [uRes, aRes] = await Promise.all([
         getUsers({ limit: 1000 }),
-        svc.getAllAttendance({ startDate: todayStart.toISOString(), endDate: todayEnd.toISOString(), limit: 1000 }),
+        svc.getAllAttendance(attParams),
       ]);
       const filteredUsers = (uRes?.results || []).filter(u => u.role !== 'admin');
       setUsers(filteredUsers);

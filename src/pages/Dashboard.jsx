@@ -10,7 +10,8 @@ import {
   fetchEmployeePerformanceMatrix,
   fetchStaffDetailKPIs,
   fetchTaskDrilldown,
-  clearDashboardCache
+  clearDashboardCache,
+  getCachedDashboardItem
 } from '../services/dashboard.service';
 import * as attendanceSvc from '../services/attendance.service';
 import { useAuth } from '../context/AuthContext';
@@ -1040,11 +1041,17 @@ export default function Dashboard() {
   const { success, error, info: toastInfo } = useToast();
   const { t } = useLanguage();
   const navigate = useNavigate();
-  const [stats, setStats] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [lastUpdated, setLastUpdated] = useState(null);
+
+  // Instant SWR hydration from persistent cache (<0.05ms)
+  const initialDateStr = useMemo(() => new Date().toISOString().split('T')[0], []);
+  const initialCachedStats = useMemo(() => getCachedDashboardItem(`/dashboard/stats?date=${initialDateStr}`), [initialDateStr]);
+  const initialCachedPersonal = useMemo(() => getCachedDashboardItem(`/dashboard/staff-stats?date=${initialDateStr}`), [initialDateStr]);
+
+  const [stats, setStats] = useState(() => initialCachedStats);
+  const [loading, setLoading] = useState(() => !initialCachedStats);
+  const [lastUpdated, setLastUpdated] = useState(() => initialCachedStats ? new Date() : null);
   const [todayLists, setTodayLists] = useState({ cnpList: [], callAgainList: [], interestedList: [], notInterestedList: [], onHoldList: [] });
-  const [staffStats, setStaffStats] = useState(null);
+  const [staffStats, setStaffStats] = useState(() => initialCachedPersonal);
   const [monthlyChart, setMonthlyChart] = useState([]);
   const [attStatus, setAttStatus] = useState(null);
   const [attLoading, setAttLoading] = useState(false);
@@ -1166,13 +1173,15 @@ export default function Dashboard() {
     }
   }, [datePreset, filterFrom, filterTo, department, user?.role, canManage, activeTab]);
 
-  // Auto-refresh interval with toggle (15 seconds live update)
+  // Auto-refresh interval with toggle (smart polling: only when tab is visible)
   useEffect(() => {
     let timer;
     if (autoRefresh) {
       timer = setInterval(() => {
-        load(true);
-      }, 15000); // 15s live update
+        if (typeof document !== 'undefined' && !document.hidden) {
+          load(true);
+        }
+      }, 45000); // 45s smart live update
     }
     return () => { if (timer) clearInterval(timer); };
   }, [autoRefresh, load]);
@@ -1182,25 +1191,18 @@ export default function Dashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [datePreset, filterFrom, filterTo, department, user?.role, activeTab]);
 
-  // Pre-warm common date & department filters into SWR memory in background (enables true 0.1ms filter switching)
+  // Pre-warm common date filters into SWR memory (deferred to 10s so initial mount has zero DB contention)
   useEffect(() => {
     const timer = setTimeout(() => {
-      const presetsToWarm = ['yesterday', 'last7', 'month', 'all'];
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const presetsToWarm = ['yesterday', 'month'];
       presetsToWarm.forEach(preset => {
         if (preset === datePreset) return;
         const p = getDateParams(preset, '', '');
         const selDate = (preset === 'today' || preset === 'all' || !p.from) ? new Date().toISOString().split('T')[0] : p.from;
         fetchStats(selDate, p.from, p.to, department).catch(() => {});
-        fetchStaffStats(selDate, null, p.from, p.to, department).catch(() => {});
       });
-
-      if (canManage && !department) {
-        DEPARTMENTS.forEach(dept => {
-          fetchStats(new Date().toISOString().split('T')[0], '', '', dept).catch(() => {});
-          fetchStaffStats(new Date().toISOString().split('T')[0], null, '', '', dept).catch(() => {});
-        });
-      }
-    }, 1200);
+    }, 10000);
 
     return () => clearTimeout(timer);
   }, [department, canManage, datePreset]);

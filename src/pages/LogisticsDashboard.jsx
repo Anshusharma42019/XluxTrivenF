@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { fetchLogisticsStats, saveStaffTarget } from '../services/dashboard.service';
+import { fetchLogisticsStats, saveStaffTarget, getCachedDashboardItem } from '../services/dashboard.service';
 import * as attendanceSvc from '../services/attendance.service';
 import {
   sendToVerification as smSendToVerification,
@@ -93,9 +93,11 @@ export default function LogisticsDashboard() {
   const [customTo, setCustomTo] = useState('');
   const [autoRefresh, setAutoRefresh] = useState(true);
 
-  // Main Data States
-  const [stats, setStats] = useState(null);
-  const [loading, setLoading] = useState(true);
+  // Main Data States (hydrate synchronously from SWR cache for 0ms instant render)
+  const initialCacheUrl = `/dashboard/logistics-stats?preset=today&staffId=${user?.role === 'logistics' ? user?._id : 'all'}`;
+  const initialCachedStats = getCachedDashboardItem(initialCacheUrl);
+  const [stats, setStats] = useState(initialCachedStats);
+  const [loading, setLoading] = useState(!initialCachedStats);
   const [refreshing, setRefreshing] = useState(false);
   const [syncingShipmaxx, setSyncingShipmaxx] = useState(false);
   const [lastUpdated, setLastUpdated] = useState(null);
@@ -170,31 +172,35 @@ export default function LogisticsDashboard() {
   });
 
   // Load Dashboard Data
-  const loadData = useCallback(async (isSilent = false) => {
-    if (!isSilent) setLoading(true);
+  const loadData = useCallback(async (isSilent = false, forceRefresh = false) => {
+    const params = {
+      preset,
+      from: preset === 'custom' ? customFrom : undefined,
+      to: preset === 'custom' ? customTo : undefined,
+      courier: courierFilter !== 'all' ? courierFilter : undefined,
+      staffId: user?.role === 'logistics' ? user?._id : 'all',
+    };
+    const qs = new URLSearchParams();
+    Object.keys(params).forEach(k => {
+      if (params[k] !== undefined && params[k] !== null && params[k] !== '') qs.append(k, params[k]);
+    });
+    const hasCached = !forceRefresh && Boolean(getCachedDashboardItem(`/dashboard/logistics-stats?${qs.toString()}`));
+
+    if (!isSilent && !hasCached) setLoading(true);
     else setRefreshing(true);
 
     try {
-      const params = {
-        preset,
-        from: preset === 'custom' ? customFrom : undefined,
-        to: preset === 'custom' ? customTo : undefined,
-        courier: courierFilter !== 'all' ? courierFilter : undefined,
-        staffId: user?.role === 'logistics' ? user?._id : 'all',
-      };
 
-      const [res, attRes] = await Promise.all([
-        fetchLogisticsStats(params, true),
-        attendanceSvc.getTodayStatus().catch(() => null)
-      ]);
+      // Fetch attendance independently so it never blocks cached dashboard render
+      attendanceSvc.getTodayStatus().then(attRes => setAttendance(attRes || null)).catch(() => {});
 
+      const res = await fetchLogisticsStats(params, forceRefresh);
       if (res) {
         setStats(res);
         if (res.personalStats?.target && !targetInput) {
           setTargetInput(String(res.personalStats.target));
         }
       }
-      setAttendance(attRes || null);
       setLastUpdated(new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }));
     } catch (err) {
       console.error('Error fetching logistics dashboard stats:', err);
@@ -769,7 +775,7 @@ export default function LogisticsDashboard() {
             </button>
 
             <button
-              onClick={() => loadData(true)}
+              onClick={() => loadData(true, true)}
               disabled={refreshing}
               title="Refresh live data"
               className="p-2 bg-white hover:bg-slate-100 text-slate-600 rounded-lg border border-slate-200 transition cursor-pointer"

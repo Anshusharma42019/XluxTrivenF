@@ -1233,7 +1233,7 @@ export default function StaffDashboard() {
   useEffect(() => {
     let cancelled = false;
     setCommLoading(true);
-    fetchStaffCommission(commMonth.month, commMonth.year, true)
+    fetchStaffCommission(commMonth.month, commMonth.year, false)
       .then(d => { if (!cancelled) setCommission(d); })
       .catch(() => {})
       .finally(() => { if (!cancelled) setCommLoading(false); });

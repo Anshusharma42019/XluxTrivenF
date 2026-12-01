@@ -261,7 +261,11 @@ export default function OrderStatusBoard({
 
   const loadDelivered = useCallback((params = {}) => {
     svc.getDeliveredStats(params).then(res => {
-      const { count, revenue, statusBreakdown } = res.data?.data || {};
+      const raw = res?.data?.data !== undefined ? res.data.data : (res?.data !== undefined ? res.data : res);
+      const payload = (raw?.statusBreakdown !== undefined || raw?.count !== undefined)
+        ? raw
+        : (raw?.data && (raw.data.statusBreakdown !== undefined || raw.data.count !== undefined) ? raw.data : raw);
+      const { count, revenue, statusBreakdown } = payload || {};
       const stats = { count: count || 0, revenue: revenue || 0, statusBreakdown: statusBreakdown || [] };
       setDeliveredStats(stats);
       onStatsChange?.(stats);
@@ -277,7 +281,13 @@ export default function OrderStatusBoard({
       setStatusOrders([]);
     }
     svc.getStatusOrders({ ...params, status, limit: 500 }).then(res => {
-      const list = res.data?.data?.data || [];
+      const raw = res?.data?.data !== undefined ? res.data.data : (res?.data !== undefined ? res.data : res);
+      let list = [];
+      if (Array.isArray(raw)) list = raw;
+      else if (Array.isArray(raw?.data)) list = raw.data;
+      else if (Array.isArray(raw?.orders)) list = raw.orders;
+      else if (Array.isArray(raw?.data?.data)) list = raw.data.data;
+
       const cleanList = list.filter(o => !o.is_manual_bill && !String(o.order_id || '').startsWith('MNL-') && !String(o.awb_code || '').startsWith('MNL-'));
       setStatusOrders(cleanList);
       const c = {};

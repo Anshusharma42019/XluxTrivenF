@@ -1,17 +1,100 @@
 import api from '../api';
 const BASE = '/shipmaxx';
 
+const shipmaxxCacheMap = new Map();
+const inFlightMap = new Map();
+const SHIPMAXX_SWR_PREFIX = 'shipmaxx_swr_';
+
+function readStorage(key) {
+  try {
+    const raw = sessionStorage.getItem(SHIPMAXX_SWR_PREFIX + key);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeStorage(key, data, timestamp) {
+  try {
+    sessionStorage.setItem(SHIPMAXX_SWR_PREFIX + key, JSON.stringify({ data, timestamp }));
+  } catch (_) {
+    try {
+      Object.keys(sessionStorage).forEach(k => {
+        if (k.startsWith(SHIPMAXX_SWR_PREFIX)) sessionStorage.removeItem(k);
+      });
+      sessionStorage.setItem(SHIPMAXX_SWR_PREFIX + key, JSON.stringify({ data, timestamp }));
+    } catch (__) {}
+  }
+}
+
+export const clearShipmaxxCache = () => {
+  shipmaxxCacheMap.clear();
+  inFlightMap.clear();
+  try {
+    Object.keys(sessionStorage).forEach(k => {
+      if (k.startsWith(SHIPMAXX_SWR_PREFIX)) sessionStorage.removeItem(k);
+    });
+  } catch (_) {}
+};
+
+function cachedShipmaxxGet(url, params = {}, options = {}) {
+  const { bypass = false, ttl = 60000, staleTime = 20000 } = options;
+  const queryString = new URLSearchParams(params).toString();
+  const cacheKey = queryString ? `${url}?${queryString}` : url;
+  const now = Date.now();
+
+  let cached = shipmaxxCacheMap.get(cacheKey);
+  if (!cached) {
+    const stored = readStorage(cacheKey);
+    if (stored) {
+      cached = stored;
+      shipmaxxCacheMap.set(cacheKey, stored);
+    }
+  }
+
+  if (!bypass && cached && (now - cached.timestamp < ttl)) {
+    if (now - cached.timestamp > staleTime && !inFlightMap.has(cacheKey)) {
+      const bgPromise = api.get(url, { params })
+        .then(r => {
+          shipmaxxCacheMap.set(cacheKey, { data: r.data, timestamp: Date.now() });
+          writeStorage(cacheKey, r.data, Date.now());
+          return r;
+        })
+        .catch(() => {})
+        .finally(() => inFlightMap.delete(cacheKey));
+      inFlightMap.set(cacheKey, bgPromise);
+    }
+    return Promise.resolve({ data: cached.data });
+  }
+
+  if (!bypass && inFlightMap.has(cacheKey)) {
+    return inFlightMap.get(cacheKey);
+  }
+
+  const promise = api.get(url, { params })
+    .then(r => {
+      shipmaxxCacheMap.set(cacheKey, { data: r.data, timestamp: Date.now() });
+      writeStorage(cacheKey, r.data, Date.now());
+      return r;
+    })
+    .finally(() => inFlightMap.delete(cacheKey));
+
+  inFlightMap.set(cacheKey, promise);
+  return promise;
+}
+
 // ── Auth ──────────────────────────────────────────────────────────────────────
 export const login = (email, password, api_key, base_url) => api.post(`${BASE}/auth/login`, { email, password, api_key, base_url });
 
 // ── Orders ────────────────────────────────────────────────────────────────────
-export const getOrders          = (params)         => api.get(`${BASE}/orders`, { params });
+export const getOrders          = (params, refresh = false) => cachedShipmaxxGet(`${BASE}/orders`, params, { bypass: refresh });
 export const getOrder           = (order_id)       => api.get(`${BASE}/orders/${order_id}`);
-export const createOrder        = (body)           => api.post(`${BASE}/orders/create`, body);
-export const updateOrder        = (order_id, body) => api.put(`${BASE}/orders/${order_id}`, body);
-export const getDeliveredOrders = (params)         => api.get(`${BASE}/orders/delivered`, { params });
-export const getDeliveredOrdersFromSchema  = (params) => api.get(`${BASE}/orders/delivered-schema`, { params });
-export const getInTransitOrdersFromSchema  = (params) => api.get(`${BASE}/orders/in-transit-schema`, { params });
+export const createOrder        = (body)           => { clearShipmaxxCache(); return api.post(`${BASE}/orders/create`, body); };
+export const updateOrder        = (order_id, body) => { clearShipmaxxCache(); return api.put(`${BASE}/orders/${order_id}`, body); };
+export const getDeliveredOrders = (params, refresh = false) => cachedShipmaxxGet(`${BASE}/orders/delivered`, params, { bypass: refresh });
+export const getDeliveredOrdersFromSchema  = (params, refresh = false) => cachedShipmaxxGet(`${BASE}/orders/delivered-schema`, params, { bypass: refresh });
+export const getInTransitOrdersFromSchema  = (params, refresh = false) => cachedShipmaxxGet(`${BASE}/orders/in-transit-schema`, params, { bypass: refresh });
 export const searchOrderByPhone = (phone)          => api.get(`${BASE}/orders/search-by-phone`, { params: { phone } });
 export const getNextBillSeq     = ()               => api.get(`${BASE}/orders/next-bill-seq`);
 export const createManualBill   = (body)           => api.post(`${BASE}/orders/manual-bill`, body);
@@ -36,10 +119,10 @@ export const createWarehouse = (body)   => api.post(`${BASE}/warehouses/create`,
 export const getInvoice = (order_id) => api.get(`${BASE}/invoice/${order_id}`, { responseType: 'blob' });
 
 // ── NDR & NDR Notes ───────────────────────────────────────────────────────────
-export const getNdrStats   = (params) => api.get(`${BASE}/ndr/stats`, { params });
-export const getNdrList    = (params) => api.get(`${BASE}/ndr`, { params });
-export const ndrAction     = (ndr_id, body) => api.post(`${BASE}/ndr/${ndr_id}/action`, body);
-export const ndrBulkAction = (body)   => api.post(`${BASE}/ndr/bulk-action`, body);
+export const getNdrStats   = (params, refresh = false) => cachedShipmaxxGet(`${BASE}/ndr/stats`, params, { bypass: refresh });
+export const getNdrList    = (params, refresh = false) => cachedShipmaxxGet(`${BASE}/ndr`, params, { bypass: refresh });
+export const ndrAction     = (ndr_id, body) => { clearShipmaxxCache(); return api.post(`${BASE}/ndr/${ndr_id}/action`, body); };
+export const ndrBulkAction = (body)   => { clearShipmaxxCache(); return api.post(`${BASE}/ndr/bulk-action`, body); };
 
 export const getNdrNotes   = (params)   => api.get(`${BASE}/ndr/notes`, { params });
 export const createNdrNote = (body)     => api.post(`${BASE}/ndr/notes`, body);
@@ -47,8 +130,8 @@ export const updateNdrNote = (id, body) => api.put(`${BASE}/ndr/notes/${id}`, bo
 export const deleteNdrNote = (id)       => api.delete(`${BASE}/ndr/notes/${id}`);
 
 // ── Stats & Board ─────────────────────────────────────────────────────────────
-export const getDeliveredStats = (params) => api.get(`${BASE}/orders/stats`, { params });
-export const getStatusOrders   = (params) => api.get(`${BASE}/orders/status`, { params });
+export const getDeliveredStats = (params, refresh = false) => cachedShipmaxxGet(`${BASE}/orders/stats`, params, { bypass: refresh });
+export const getStatusOrders   = (params, refresh = false) => cachedShipmaxxGet(`${BASE}/orders/status`, params, { bypass: refresh });
 
 // ── Sync & Import ─────────────────────────────────────────────────────────────
 export const syncShipmaxx  = ()          => api.post(`${BASE}/orders/sync`, {}, { timeout: 5 * 60 * 1000 });

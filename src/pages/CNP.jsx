@@ -9,11 +9,13 @@ import {
   markCNP,
   unmarkCNP,
   getCallAgains,
+  getCachedCallAgains,
   createCallAgain,
   updateCallAgain,
 } from "../services/lead.service";
 import {
   getCnpRecords,
+  getCachedTaskItem,
   incrementCnpCount,
   updateTask,
   deleteCnpRecord,
@@ -51,17 +53,21 @@ export default function CNP() {
   const { user } = useAuth();
   const canManage = user?.role === 'admin' || user?.role === 'manager';
   const navigate = useNavigate();
+  const _initPhone = new URLSearchParams(window.location.search).get('phone') || '';
+  const _initMonth = new Date().getMonth();
+  const _initCnpCached = !_initPhone ? getCachedTaskItem('/cnp', { filter: 'today', month: _initMonth }) : null;
+  const _initCaCached = !_initPhone ? getCachedCallAgains({ filter: 'today', month: _initMonth }) : null;
+
   const [leads, setLeads] = useState([]);
   const [allLeads, setAllLeads] = useState([]);
-  const [callAgainLeads, setCallAgainLeads] = useState([]);
-  const [cnpTasks, setCnpTasks] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [callAgainLeads, setCallAgainLeads] = useState(() => (Array.isArray(_initCaCached) ? _initCaCached : []));
+  const [cnpTasks, setCnpTasks] = useState(() => (Array.isArray(_initCnpCached) ? _initCnpCached.filter(t => t.lead?.status !== 'closed_lost') : []));
+  const [loading, setLoading] = useState(!(_initCnpCached && _initCaCached));
 
   // Pagination states
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 15;
   const [updating, setUpdating] = useState(null);
-  const _initPhone = new URLSearchParams(window.location.search).get('phone') || '';
   const [tab, setTab] = useState(() => new URLSearchParams(window.location.search).get('tab') || 'tasks');
   const [selected, setSelected] = useState(null);
   const [selectedLeadDetail, setSelectedLeadDetail] = useState(null);

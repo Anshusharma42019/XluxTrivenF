@@ -5,9 +5,14 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
 import { getNotifications } from '../services/notification.service';
-import { getLead, globalSearch } from '../services/lead.service';
+import { getLead, getLeads, getCallAgains, globalSearch } from '../services/lead.service';
+import { getVerificationRecords, getDailyTasks, getReadyToShipments, getCnpRecords } from '../services/task.service';
+import { getAppointments } from '../services/appointment.service';
+import { getUsers } from '../services/user.service';
 import UniversalSearch from './UniversalSearch';
 import * as attendanceSvc from '../services/attendance.service';
+import { fetchLogisticsStats, fetchSupportStats, fetchAllStaffStats } from '../services/dashboard.service';
+import { fetchKPIs, fetchTrend, fetchFunnel, fetchAlerts } from '../services/opsDashboard.service';
 import API from '../api';
 
 const PAGE_TITLES = {
@@ -38,6 +43,7 @@ export default function Layout() {
   const [avatarOpen, setAvatarOpen] = useState(false);
   const [avatarLoading, setAvatarLoading] = useState(false);
   const [avatarError, setAvatarError] = useState('');
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const { user, logout, updateUser } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
@@ -139,6 +145,59 @@ export default function Layout() {
             setCommissionStats(res.data.data);
           }
         }).catch(() => {});
+    }
+    if (user && ['admin', 'manager', 'logistics', 'support', 'sales'].includes(user.role)) {
+      const t = setTimeout(() => {
+        if (['admin', 'manager', 'logistics'].includes(user.role)) {
+          fetchLogisticsStats({
+            preset: 'today',
+            staffId: user.role === 'logistics' ? user._id : 'all',
+          }).catch(() => {});
+          fetchKPIs({ preset: 'today' }).catch(() => {});
+          fetchTrend({ preset: 'today' }).catch(() => {});
+          fetchFunnel({ preset: 'today' }).catch(() => {});
+          fetchAlerts({ preset: 'today' }).catch(() => {});
+        }
+        if (['admin', 'manager', 'support'].includes(user.role)) {
+          fetchSupportStats({
+            preset: 'month',
+            department: 'all',
+            staffId: user.role === 'support' ? undefined : 'all',
+            targetRate: 75,
+          }).catch(() => {});
+        }
+        if (['admin', 'manager', 'sales', 'logistics'].includes(user.role)) {
+          getReadyToShipments({ page: 1, limit: 15, dayFilter: 'today', typeFilter: 'all' }).catch(() => {});
+        }
+        if (['admin', 'manager'].includes(user.role)) {
+          const dStart = new Date(); dStart.setHours(0, 0, 0, 0);
+          const dEnd = new Date(); dEnd.setHours(23, 59, 59, 999);
+          getUsers({ limit: 1000 }).catch(() => {});
+          attendanceSvc.getAllAttendance({ startDate: dStart.toISOString(), endDate: dEnd.toISOString(), limit: 1000 }).catch(() => {});
+          attendanceSvc.fetchAllStaffCommissions(new Date().getMonth(), new Date().getFullYear()).catch(() => {});
+          fetchAllStaffStats(undefined, undefined, undefined, 'today').catch(() => {});
+          fetchAllStaffStats(undefined, undefined, undefined, 'month').catch(() => {});
+        }
+        if (['admin', 'manager', 'sales', 'support', 'doctor', 'staff'].includes(user.role)) {
+          const todayStr = new Date().toISOString().split('T')[0];
+          if (['admin', 'manager', 'sales', 'support'].includes(user.role)) {
+            getLeads({ page: 1, limit: 15, dateFrom: todayStr, dateTo: todayStr, status: 'new' }).catch(() => {});
+            getVerificationRecords({ page: 1, limit: 15 }).catch(() => {});
+            getDailyTasks({}).catch(() => {});
+            getCnpRecords({ filter: 'today', month: new Date().getMonth() }).catch(() => {});
+            getCallAgains({ filter: 'today', month: new Date().getMonth() }).catch(() => {});
+          }
+          getAppointments({
+            page: 1,
+            limit: 20,
+            dateFrom: todayStr,
+            dateTo: todayStr,
+            ...(user.role === 'doctor' ? { doctorName: user.name } : {}),
+            excludeStatus: 'completed,cancelled,no_show',
+          }).catch(() => {});
+        }
+      }, 1200);
+      return () => clearTimeout(t);
     }
   }, [user]);
 
@@ -511,8 +570,8 @@ export default function Layout() {
                 className="w-9 h-9 rounded-xl flex items-center justify-center text-sm font-bold text-white shadow-sm hover:shadow-md transition-all overflow-hidden"
                 style={user?.avatar ? {} : { background: 'linear-gradient(135deg, #16a34a, #4ade80)' }}
               >
-                {user?.avatar
-                  ? <img src={user.avatar} alt="avatar" className="w-full h-full object-cover" />
+                {user?.avatar && !avatarFailed
+                  ? <img src={user.avatar} alt="avatar" className="w-full h-full object-cover" onError={() => setAvatarFailed(true)} />
                   : initials
                 }
               </button>
@@ -537,8 +596,8 @@ export default function Layout() {
                         </button>
                         <div className="relative group/avatar cursor-pointer shrink-0" onClick={() => fileInputRef.current?.click()}>
                           <div className="w-16 h-16 rounded-2xl overflow-hidden flex items-center justify-center text-lg font-black text-white ring-2 ring-white/20 shadow-xl"
-                            style={user?.avatar ? {} : { background: 'linear-gradient(135deg, #10b981, #34d399)' }}>
-                            {user?.avatar ? <img src={user.avatar} alt="avatar" className="w-full h-full object-cover" /> : initials}
+                            style={user?.avatar && !avatarFailed ? {} : { background: 'linear-gradient(135deg, #10b981, #34d399)' }}>
+                            {user?.avatar && !avatarFailed ? <img src={user.avatar} alt="avatar" className="w-full h-full object-cover" onError={() => setAvatarFailed(true)} /> : initials}
                           </div>
                           <div className="absolute inset-0 bg-black/50 rounded-2xl opacity-0 group-hover/avatar:opacity-100 flex items-center justify-center transition-opacity">
                             <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>

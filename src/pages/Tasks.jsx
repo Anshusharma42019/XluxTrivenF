@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { getTasks, getDailyTasks, createTask, updateTask, deleteTask, addTaskNote, getTask, deleteCnpRecord } from '../services/task.service';
+import { getTasks, getDailyTasks, getCachedTaskItem, createTask, updateTask, deleteTask, addTaskNote, getTask, deleteCnpRecord } from '../services/task.service';
 import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import { getUsers } from '../services/user.service';
 import { updateLead, createCallAgain } from '../services/lead.service';
@@ -52,7 +52,10 @@ const inputCls = "w-full border border-gray-200 rounded-xl px-4 py-2.5 text-sm b
 export default function Tasks() {
   const { user } = useAuth();
   const [tasks, setTasks] = useState([]);
-  const [daily, setDaily] = useState([]);
+  const [daily, setDaily] = useState(() => {
+    const cached = getCachedTaskItem('/tasks/daily', {});
+    return Array.isArray(cached) ? cached : [];
+  });
   const [yesterdayTasks, setYesterdayTasks] = useState([]);
   const [salesUsers, setSalesUsers] = useState([]);
   const [tab, setTab] = useState('daily');
@@ -61,7 +64,7 @@ export default function Tasks() {
   const [selected, setSelected] = useState(null);
   const [form, setForm] = useState(EMPTY);
   const [loading, setLoading] = useState(false);
-  const [pageLoading, setPageLoading] = useState(true);
+  const [pageLoading, setPageLoading] = useState(() => !getCachedTaskItem('/tasks/daily', {}));
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState('');
   const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get('phone') || '');
@@ -90,17 +93,31 @@ export default function Tasks() {
   }, [tab, filters]);
 
   const load = useCallback(async (silent = false) => {
-    if (!silent) {
+    const params = {};
+    if (filters.status) params.status = filters.status;
+    if (filters.department) params.department = filters.department;
+    const yestDate = new Date(Date.now() - 86400000).toISOString().split('T')[0];
+
+    const cachedVal = tab === 'daily'
+      ? getCachedTaskItem('/tasks/daily', params)
+      : tab === 'yesterday'
+        ? getCachedTaskItem('/tasks', { ...params, date: yestDate, limit: 100 })
+        : getCachedTaskItem('/tasks', { ...params, page: currentPage, limit: 20 });
+
+    if (cachedVal && !silent) {
+      if (tab === 'daily') setDaily(Array.isArray(cachedVal) ? cachedVal : []);
+      else if (tab === 'yesterday') setYesterdayTasks(Array.isArray(cachedVal.tasks) ? cachedVal.tasks : []);
+      else {
+        setTasks(Array.isArray(cachedVal.tasks) ? cachedVal.tasks : []);
+        setTotalTasks(cachedVal?.total || 0);
+        setTotalPages(cachedVal?.totalPages || 1);
+      }
+      setPageLoading(false);
+    } else if (!silent) {
       setPageLoading(true);
       setLoadError('');
     }
     try {
-      const params = {};
-      if (filters.status) params.status = filters.status;
-      if (filters.department) params.department = filters.department;
-      
-      const yestDate = new Date(Date.now() - 86400000).toISOString().split('T')[0];
-      
       if (tab === 'daily') {
         const day = await getDailyTasks(params);
         setDaily(Array.isArray(day) ? day : []);

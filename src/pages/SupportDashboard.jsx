@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { fetchSupportStats, saveStaffTarget, fetchStaffCommission, fetchStaffMonthlyChart } from '../services/dashboard.service';
+import { fetchSupportStats, saveStaffTarget, fetchStaffCommission, fetchStaffMonthlyChart, getCachedDashboardItem } from '../services/dashboard.service';
 import * as attendanceSvc from '../services/attendance.service';
 import { sendToVerification as smSendToVerification } from '../services/shipmaxx.service';
 import { sendToVerification as srSendToVerification } from '../services/shiprocket.service';
@@ -84,9 +84,11 @@ export default function SupportDashboard() {
   const isShiftActive = hasCheckedIn && !hasCheckedOut;
   const liveShiftTime = useLiveTimer(isShiftActive ? (attendance?.checkIn || attendance?.checkInTime) : null);
 
-  // Main Dynamic Stats Data
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
+  // Main Dynamic Stats Data (hydrate synchronously from SWR cache for 0ms instant render)
+  const initialSupportUrl = `/dashboard/support-stats?preset=month&department=all${isManagement ? '&staffId=all' : ''}&targetRate=75`;
+  const initialCachedSupport = getCachedDashboardItem(initialSupportUrl);
+  const [data, setData] = useState(initialCachedSupport);
+  const [loading, setLoading] = useState(!initialCachedSupport);
   const [refreshing, setRefreshing] = useState(false);
 
   // Daily Target States
@@ -177,18 +179,24 @@ export default function SupportDashboard() {
   // Fetch Live Support Stats
   const loadStats = useCallback(
     async (isRefresh = false) => {
-      if (isRefresh) setRefreshing(true);
+      const params = {
+        preset,
+        department,
+        staffId: isManagement ? selectedStaffId : undefined,
+        targetRate: selectedTargetRate,
+        from: preset === 'custom' ? customFrom : undefined,
+        to: preset === 'custom' ? customTo : undefined,
+      };
+      const qs = new URLSearchParams();
+      Object.keys(params).forEach(k => {
+        if (params[k] !== undefined && params[k] !== null && params[k] !== '') qs.append(k, params[k]);
+      });
+      const hasCached = !isRefresh && Boolean(getCachedDashboardItem(`/dashboard/support-stats?${qs.toString()}`));
+
+      if (isRefresh || hasCached) setRefreshing(true);
       else setLoading(true);
 
       try {
-        const params = {
-          preset,
-          department,
-          staffId: isManagement ? selectedStaffId : undefined,
-          targetRate: selectedTargetRate,
-          from: preset === 'custom' ? customFrom : undefined,
-          to: preset === 'custom' ? customTo : undefined,
-        };
         const res = await fetchSupportStats(params, isRefresh);
         setData(res);
       } catch (err) {

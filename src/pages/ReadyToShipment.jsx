@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useAutoRefresh } from '../hooks/useAutoRefresh';
+import { getReadyToShipments, getReadyToShipmentStats, getCachedTaskItem, clearTaskCache } from '../services/task.service';
 import API from '../api';
 import Modal from '../components/ui/Modal';
 
@@ -43,14 +44,18 @@ export default function ReadyToShipment() {
   const { user } = useAuth();
   const canManage = user?.role === 'admin' || user?.role === 'manager';
   const [searchParams, setSearchParams] = useSearchParams();
-  const [records, setRecords] = useState([]);
+  const hasPhoneParam = Boolean(new URLSearchParams(window.location.search).get('phone'));
+  const initRtsCached = !hasPhoneParam
+    ? getCachedTaskItem('/ready-to-shipment', { page: 1, limit: 15, dayFilter: 'today', typeFilter: 'all' })
+    : null;
+  const [records, setRecords] = useState(() => initRtsCached?.records || []);
   
   // Pagination states
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 15;
-  const [totalItems, setTotalItems] = useState(0);
-  const [totalPages, setTotalPages] = useState(1);
-  const [loading, setLoading] = useState(true);
+  const [totalItems, setTotalItems] = useState(() => initRtsCached?.total || 0);
+  const [totalPages, setTotalPages] = useState(() => initRtsCached?.totalPages || 1);
+  const [loading, setLoading] = useState(!initRtsCached);
   const [selected, setSelected] = useState(null);
   const [department, setDepartment] = useState('');
   const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get('phone') || '');
@@ -90,19 +95,26 @@ export default function ReadyToShipment() {
   const navigate = useNavigate();
 
   const load = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
+    const params = {
+      page: currentPage,
+      limit: itemsPerPage,
+      ...(department && { department }),
+      ...(dayFilter && { dayFilter }),
+      ...(customDate && { customDate }),
+      ...(typeFilter && { typeFilter }),
+      ...(search && { search })
+    };
+    const cached = getCachedTaskItem('/ready-to-shipment', params);
+    if (cached && !silent) {
+      setRecords(cached.records || []);
+      setTotalItems(cached.total || 0);
+      setTotalPages(cached.totalPages || 1);
+      setLoading(false);
+    } else if (!silent) {
+      setLoading(true);
+    }
     try {
-      const params = {
-        page: currentPage,
-        limit: itemsPerPage,
-        ...(department && { department }),
-        ...(dayFilter && { dayFilter }),
-        ...(customDate && { customDate }),
-        ...(typeFilter && { typeFilter }),
-        ...(search && { search })
-      };
-      const res = await API.get('/ready-to-shipment', { params });
-      const data = res.data.data;
+      const data = await getReadyToShipments(params);
       setRecords(data?.records || []);
       setTotalItems(data?.total || 0);
       setTotalPages(data?.totalPages || 1);
@@ -113,14 +125,20 @@ export default function ReadyToShipment() {
   useAutoRefresh(load);
 
   const loadStats = useCallback(async (filterState = null, filterPincode = null) => {
-    setStatsLoading(true);
+    const params = {};
+    if (department) params.department = department;
+    if (filterState) params.filterState = filterState;
+    if (filterPincode) params.filterPincode = filterPincode;
+    const cached = getCachedTaskItem('/ready-to-shipment/stats', params);
+    if (cached) {
+      setStats(cached);
+      setStatsLoading(false);
+    } else {
+      setStatsLoading(true);
+    }
     try {
-      const params = {};
-      if (department) params.department = department;
-      if (filterState) params.filterState = filterState;
-      if (filterPincode) params.filterPincode = filterPincode;
-      const res = await API.get('/ready-to-shipment/stats', { params });
-      setStats(res.data.data);
+      const data = await getReadyToShipmentStats(params);
+      setStats(data);
     } catch { /* ignore */ }
     finally { setStatsLoading(false); }
   }, [department]);
@@ -150,6 +168,7 @@ export default function ReadyToShipment() {
     setRepairing(true);
     try {
       const params = department ? { department } : {};
+      clearTaskCache();
       await API.post('/ready-to-shipment/sync', null, { params });
       load();
     } catch { /* ignore */ }

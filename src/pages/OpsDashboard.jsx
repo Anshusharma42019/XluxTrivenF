@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import {
   fetchKPIs, fetchTrend, fetchFunnel, fetchRtoReasons,
-  fetchAging, fetchLeaderboard, fetchShipments, fetchAlerts, clearOpsDashboardCache
+  fetchAging, fetchLeaderboard, fetchShipments, fetchAlerts, clearOpsDashboardCache, getCachedOpsItem
 } from '../services/opsDashboard.service';
 import RtoVerificationModal from '../components/RtoVerificationModal';
 import OpsInteraktModal from '../components/OpsInteraktModal';
@@ -839,14 +839,14 @@ export default function OpsDashboard() {
   const [activeTab, setActiveTab] = useState('overview');
   const [filters, setFilters] = useState({ preset: 'today' });
   const [shipmentFilters, setShipmentFilters] = useState({ page: 1, limit: 50 });
-  const [kpis, setKpis] = useState(null);
-  const [trend, setTrend] = useState([]);
-  const [funnel, setFunnel] = useState(null);
+  const [kpis, setKpis] = useState(() => getCachedOpsItem('/kpis', { preset: 'today' }));
+  const [trend, setTrend] = useState(() => getCachedOpsItem('/trend', { preset: 'today' }) || []);
+  const [funnel, setFunnel] = useState(() => getCachedOpsItem('/funnel', { preset: 'today' }));
   const [rtoReasons, setRtoReasons] = useState([]);
   const [aging, setAging] = useState(null);
   const [leaderboard, setLeaderboard] = useState([]);
   const [shipments, setShipments] = useState(null);
-  const [alerts, setAlerts] = useState([]);
+  const [alerts, setAlerts] = useState(() => getCachedOpsItem('/alerts', { preset: 'today' })?.alerts || []);
   const [loading, setLoading] = useState({});
   const [lastUpdated, setLastUpdated] = useState(null);
   const [autoRefresh, setAutoRefresh] = useState(false);
@@ -971,9 +971,18 @@ export default function OpsDashboard() {
 
   const loadOverview = useCallback(async (f, force = false) => {
     const key = getCacheKey('overview', f);
+    const ck = !force && getCachedOpsItem('/kpis', f);
     if (tabCacheRef.current[key] && !force) {
       const { k, t, fn, al } = tabCacheRef.current[key];
       setKpis(k); setTrend(t || []); setFunnel(fn); setAlerts(al?.alerts || []);
+    } else if (ck) {
+      setKpis(ck);
+      const ct = getCachedOpsItem('/trend', f);
+      const cfn = getCachedOpsItem('/funnel', f);
+      const cal = getCachedOpsItem('/alerts', f);
+      if (ct) setTrend(ct);
+      if (cfn) setFunnel(cfn);
+      if (cal) setAlerts(cal.alerts || []);
     } else {
       setLoad('kpis', true); setLoad('trend', true); setLoad('funnel', true); setLoad('alerts', true);
     }

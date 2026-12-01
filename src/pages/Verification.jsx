@@ -2,7 +2,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { getVerificationRecords, syncVerificationRecords, updateVerificationStatus, updateVerificationRecord, updateTask, deleteVerificationRecord, getOnHoldVerificationRecords, addVerificationNote } from '../services/task.service';
+import { getVerificationRecords, getCachedTaskItem, syncVerificationRecords, updateVerificationStatus, updateVerificationRecord, updateTask, deleteVerificationRecord, getOnHoldVerificationRecords, addVerificationNote } from '../services/task.service';
 import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import { updateLead, markCNP, createCallAgain } from '../services/lead.service';
 import { getUsers } from '../services/user.service';
@@ -69,8 +69,9 @@ export default function Verification() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [department, setDepartment] = useState('');
-  const [records, setRecords] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const initialCachedVerif = getCachedTaskItem('/verification', { page: 1, limit: 15 });
+  const [records, setRecords] = useState(() => initialCachedVerif?.records || []);
+  const [loading, setLoading] = useState(!initialCachedVerif);
   const [error, setError] = useState('');
   const [updating, setUpdating] = useState(null);
   const [selected, setSelected] = useState(null);
@@ -116,22 +117,32 @@ export default function Verification() {
   // Pagination states
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 15;
-  const [totalItems, setTotalItems] = useState(0);
-  const [totalPages, setTotalPages] = useState(1);
+  const [totalItems, setTotalItems] = useState(() => initialCachedVerif?.total || 0);
+  const [totalPages, setTotalPages] = useState(() => initialCachedVerif?.totalPages || 1);
   const [paymentFilter, setPaymentFilter] = useState('all'); // 'all' | 'online' | 'cod'
 
   const load = useCallback(async (silent = false) => {
-    if (!silent && records.length === 0) setLoading(true);
+    const params = {
+      page: currentPage,
+      limit: itemsPerPage,
+      ...(department && { department }),
+      ...(dayFilter !== 'all' && { dayFilter }),
+      ...(customDate && { customDate }),
+      ...(search && { search })
+    };
+    const cached = getCachedTaskItem('/verification', params);
+    if (cached && !silent) {
+      setRecords(cached.records || []);
+      if (activeTab === 'pending') {
+        setTotalItems(cached.total || 0);
+        setTotalPages(cached.totalPages || 1);
+      }
+      setLoading(false);
+    } else if (!silent && records.length === 0) {
+      setLoading(true);
+    }
     setError('');
     try {
-      const params = {
-        page: currentPage,
-        limit: itemsPerPage,
-        ...(department && { department }),
-        ...(dayFilter !== 'all' && { dayFilter }),
-        ...(customDate && { customDate }),
-        ...(search && { search })
-      };
       const data = await getVerificationRecords(params);
       setRecords(data?.records || []);
       if (activeTab === 'pending') {
@@ -190,11 +201,14 @@ export default function Verification() {
     ohSearch
   ]);
 
-  // Run periodic sync in background
+  // Run periodic sync in background (delayed after mount so initial cache stays instant)
   useEffect(() => {
-    runSync();
-    const interval = setInterval(runSync, 30000);
-    return () => clearInterval(interval);
+    const startDelay = setTimeout(runSync, 5000);
+    const interval = setInterval(runSync, 45000);
+    return () => {
+      clearTimeout(startDelay);
+      clearInterval(interval);
+    };
   }, [runSync]);
 
   const pendingOpenId = searchParams.get('openId');

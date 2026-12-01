@@ -22,10 +22,39 @@ const buildParams = (filters = {}) => {
 
 const cacheMap = new Map();
 const inFlightMap = new Map();
+const OPS_SWR_PREFIX = 'ops_swr_';
+
+function readStorage(key) {
+  try {
+    const raw = sessionStorage.getItem(OPS_SWR_PREFIX + key);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeStorage(key, data, timestamp) {
+  try {
+    sessionStorage.setItem(OPS_SWR_PREFIX + key, JSON.stringify({ data, timestamp }));
+  } catch (_) {
+    try {
+      Object.keys(sessionStorage).forEach(k => {
+        if (k.startsWith(OPS_SWR_PREFIX)) sessionStorage.removeItem(k);
+      });
+      sessionStorage.setItem(OPS_SWR_PREFIX + key, JSON.stringify({ data, timestamp }));
+    } catch (__) {}
+  }
+}
 
 export const clearOpsDashboardCache = () => {
   cacheMap.clear();
   inFlightMap.clear();
+  try {
+    Object.keys(sessionStorage).forEach(k => {
+      if (k.startsWith(OPS_SWR_PREFIX)) sessionStorage.removeItem(k);
+    });
+  } catch (_) {}
 };
 
 function cachedGet(url, params = {}, options = {}) {
@@ -34,13 +63,22 @@ function cachedGet(url, params = {}, options = {}) {
   const cacheKey = queryString ? `${url}?${queryString}` : url;
   const now = Date.now();
 
-  const cached = cacheMap.get(cacheKey);
+  let cached = cacheMap.get(cacheKey);
+  if (!cached) {
+    const stored = readStorage(cacheKey);
+    if (stored) {
+      cached = stored;
+      cacheMap.set(cacheKey, stored);
+    }
+  }
+
   if (!bypass && cached && (now - cached.timestamp < ttl)) {
     if (now - cached.timestamp > staleTime && !inFlightMap.has(cacheKey)) {
       const bgPromise = API.get(url, { params })
         .then(r => {
           const freshData = r.data.data !== undefined ? r.data.data : r.data;
           cacheMap.set(cacheKey, { data: freshData, timestamp: Date.now() });
+          writeStorage(cacheKey, freshData, Date.now());
           return freshData;
         })
         .catch(() => {})
@@ -58,6 +96,7 @@ function cachedGet(url, params = {}, options = {}) {
     .then(r => {
       const data = r.data.data !== undefined ? r.data.data : r.data;
       cacheMap.set(cacheKey, { data, timestamp: Date.now() });
+      writeStorage(cacheKey, data, Date.now());
       return data;
     })
     .finally(() => inFlightMap.delete(cacheKey));
@@ -65,6 +104,21 @@ function cachedGet(url, params = {}, options = {}) {
   inFlightMap.set(cacheKey, promise);
   return promise;
 }
+
+export const getCachedOpsItem = (endpoint, filters = {}) => {
+  const params = buildParams(filters);
+  const queryString = new URLSearchParams(params).toString();
+  const url = `${BASE}${endpoint}`;
+  const cacheKey = queryString ? `${url}?${queryString}` : url;
+  const mem = cacheMap.get(cacheKey);
+  if (mem) return mem.data;
+  const stored = readStorage(cacheKey);
+  if (stored) {
+    cacheMap.set(cacheKey, stored);
+    return stored.data;
+  }
+  return null;
+};
 
 export const fetchKPIs = (filters, refresh = false) =>
   cachedGet(`${BASE}/kpis`, buildParams(filters), { bypass: refresh });

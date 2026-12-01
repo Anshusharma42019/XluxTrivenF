@@ -1,6 +1,7 @@
 import { Search, Briefcase, Inbox, Phone, ClipboardList, BellOff, Clock, Star, MessageSquare, Circle, Flame, Zap, CheckCircle2, DollarSign, Headphones, Truck, Stethoscope, Users, User, Package, RefreshCcw, AlertTriangle, ChevronRight, Activity, Calendar } from 'lucide-react';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import API from '../api';
+import { fetchAllStaffStats, getCachedDashboardItem } from '../services/dashboard.service';
 
 /* ─── Helpers & Formatting ─────────────────────────────────────────────── */
 const fmtNum = (n) => {
@@ -138,10 +139,26 @@ export default function StaffActivity() {
   const [autoRefresh, setAutoRefresh] = useState(false);
   const [lastUpdated, setLastUpdated] = useState(null);
 
-  // Data states
-  const [stats, setStats] = useState([]);
-  const [deliveryMeta, setDeliveryMeta] = useState({ total: 0, attributed: 0, unattributed: 0 });
-  const [loading, setLoading] = useState(true);
+  // Data states (hydrate synchronously from SWR cache for 0ms instant render)
+  const [stats, setStats] = useState(() => {
+    const cached = getCachedDashboardItem('/dashboard/all-staff-stats?preset=today');
+    const data = cached?.data?.data !== undefined ? cached.data.data : (cached?.data !== undefined ? cached.data : cached);
+    const list = data?.staffStats || (Array.isArray(data) ? data : []);
+    return list.filter(item => item.user && ['sales', 'support', 'logistics'].includes(item.user.role));
+  });
+  const [deliveryMeta, setDeliveryMeta] = useState(() => {
+    const cached = getCachedDashboardItem('/dashboard/all-staff-stats?preset=today');
+    const data = cached?.data?.data !== undefined ? cached.data.data : (cached?.data !== undefined ? cached.data : cached);
+    if (!data) return { total: 0, attributed: 0, unattributed: 0 };
+    return {
+      total: data._totalUniqueDelivered || 0,
+      attributed: data._totalAttributed || 0,
+      unattributed: data._totalUnattributed || 0,
+      trueNew: data._totalTrueNew || 0,
+      trueRepeat: data._totalTrueRepeat || 0,
+    };
+  });
+  const [loading, setLoading] = useState(() => !getCachedDashboardItem('/dashboard/all-staff-stats?preset=today'));
   const [selectedStaff, setSelectedStaff] = useState(null);
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [staffOrdersData, setStaffOrdersData] = useState(null);
@@ -149,17 +166,35 @@ export default function StaffActivity() {
   const autoRefreshTimer = useRef(null);
 
   const fetchStaffStats = useCallback(async (forceRefresh = false) => {
-    setLoading(true);
+    const p = new URLSearchParams();
+    if (period === 'custom' && fromDate) p.append('from', fromDate);
+    if (period === 'custom' && toDate) p.append('to', toDate);
+    if (period) p.append('preset', period);
+    const cached = !forceRefresh ? getCachedDashboardItem(`/dashboard/all-staff-stats?${p.toString()}`) : null;
+    if (cached) {
+      const cData = cached?.data?.data !== undefined ? cached.data.data : (cached?.data !== undefined ? cached.data : cached);
+      const cList = cData?.staffStats || (Array.isArray(cData) ? cData : []);
+      setStats(cList.filter(item => item.user && ['sales', 'support', 'logistics'].includes(item.user.role)));
+      setDeliveryMeta({
+        total: cData?._totalUniqueDelivered || 0,
+        attributed: cData?._totalAttributed || 0,
+        unattributed: cData?._totalUnattributed || 0,
+        trueNew: cData?._totalTrueNew || 0,
+        trueRepeat: cData?._totalTrueRepeat || 0,
+      });
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     try {
-      const params = {
-        preset: period,
-        from: period === 'custom' ? fromDate : undefined,
-        to: period === 'custom' ? toDate : undefined,
-        refresh: forceRefresh ? true : undefined,
-      };
-
-      const res = await API.get('/dashboard/all-staff-stats', { params });
-      const data = res.data?.data || {};
+      const res = await fetchAllStaffStats(
+        undefined,
+        period === 'custom' ? fromDate : undefined,
+        period === 'custom' ? toDate : undefined,
+        period,
+        forceRefresh
+      );
+      const data = res?.data?.data !== undefined ? res.data.data : (res?.data !== undefined ? res.data : res);
       const staffList = data.staffStats || (Array.isArray(data) ? data : []);
 
       const raw = staffList.filter(item => 
