@@ -15,6 +15,7 @@ import {
 } from "../services/lead.service";
 import {
   getCnpRecords,
+  getCnpButtonReplies,
   getCachedTaskItem,
   incrementCnpCount,
   updateTask,
@@ -22,6 +23,8 @@ import {
   createTask,
 } from "../services/task.service";
 import Modal from "../components/ui/Modal";
+import BulkMessageModal from "../components/BulkMessageModal";
+import BulkMessageLogsModal from "../components/BulkMessageLogsModal";
 
 const PIN_COLORS = [
   'bg-rose-500', 'bg-orange-500', 'bg-amber-500',
@@ -62,6 +65,8 @@ export default function CNP() {
   const [allLeads, setAllLeads] = useState([]);
   const [callAgainLeads, setCallAgainLeads] = useState(() => (Array.isArray(_initCaCached) ? _initCaCached : []));
   const [cnpTasks, setCnpTasks] = useState(() => (Array.isArray(_initCnpCached) ? _initCnpCached.filter(t => t.lead?.status !== 'closed_lost') : []));
+  const [buttonReplies, setButtonReplies] = useState([]);
+  const [replyFilter, setReplyFilter] = useState('all');
   const [loading, setLoading] = useState(!(_initCnpCached && _initCaCached));
 
   // Pagination states
@@ -87,6 +92,8 @@ export default function CNP() {
   const [editForm, setEditForm] = useState({});
   const [editLoading, setEditLoading] = useState(false);
   const [editError, setEditError] = useState('');
+  const [bulkModalOpen, setBulkModalOpen] = useState(false);
+  const [logsModalOpen, setLogsModalOpen] = useState(false);
 
   const todayISO = () => { const d = new Date(); d.setHours(23,59,59,999); return d.toISOString(); };
   const inputCls = "w-full border border-gray-200 rounded-xl px-3 py-2 text-sm bg-gray-50 focus:outline-none focus:ring-2 focus:ring-red-400 transition";
@@ -208,12 +215,14 @@ export default function CNP() {
   const load = useCallback(async (cnpFilter = '', caFilter = '', deptFilter = '', mFilter) => {
     try {
       const month = mFilter !== undefined ? mFilter : monthFilter;
-      const [tasksRes, callAgainRes] = await Promise.all([
+      const [tasksRes, callAgainRes, repliesRes] = await Promise.all([
         getCnpRecords({ filter: cnpFilter || undefined, department: deptFilter || undefined, month }),
         getCallAgains({ filter: caFilter || undefined, department: deptFilter || undefined, month }),
+        getCnpButtonReplies({ department: deptFilter || undefined }).catch(() => []),
       ]);
       setCnpTasks(Array.isArray(tasksRes) ? tasksRes.filter(t => t.lead?.status !== 'closed_lost') : []);
       setCallAgainLeads(Array.isArray(callAgainRes) ? callAgainRes : []);
+      setButtonReplies(Array.isArray(repliesRes) ? repliesRes : []);
     } catch {
       /* ignore */
     } finally {
@@ -258,7 +267,10 @@ export default function CNP() {
   const handleGoToTask = (item) => openTaskModal(item);
 
   const filteredItems = useMemo(() => {
-    const items = tab === 'tasks' ? cnpTasks : callAgainLeads;
+    let items = tab === 'tasks' ? cnpTasks : tab === 'callAgain' ? callAgainLeads : buttonReplies;
+    if (tab === 'replies' && replyFilter !== 'all') {
+      items = items.filter(item => item.replyText === replyFilter);
+    }
     if (!search) return items;
     const q = search.toLowerCase();
     return items.filter(item => {
@@ -266,10 +278,11 @@ export default function CNP() {
       return (
         item.title?.toLowerCase().includes(q) ||
         lead.name?.toLowerCase().includes(q) ||
-        lead.phone?.includes(q)
+        lead.phone?.includes(q) ||
+        item.replyText?.toLowerCase().includes(q)
       );
     });
-  }, [tab, cnpTasks, callAgainLeads, search]);
+  }, [tab, cnpTasks, callAgainLeads, buttonReplies, replyFilter, search]);
 
   const totalItems = filteredItems.length;
   const totalPages = Math.ceil(totalItems / itemsPerPage) || 1;
@@ -308,10 +321,50 @@ export default function CNP() {
                 className={`px-4 py-2 rounded-lg text-xs font-bold transition-all ${tab === "callAgain" ? "bg-white text-amber-600 shadow-sm" : "text-gray-500 hover:text-gray-700"}`}>
                 Call Again ({callAgainLeads.length})
               </button>
+              <button onClick={() => { setTab("replies"); setSelected(null); }}
+                className={`px-4 py-2 rounded-lg text-xs font-bold transition-all ${tab === "replies" ? "bg-white text-emerald-600 shadow-sm" : "text-gray-500 hover:text-gray-700"}`}>
+                WA Replies ({buttonReplies.length})
+              </button>
             </div>
+            {canManage && (
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  onClick={() => setBulkModalOpen(true)}
+                  className="px-4 py-2 bg-green-500 text-white text-xs font-bold rounded-xl hover:bg-green-600 transition shadow-sm flex items-center gap-2"
+                >
+                  💬 Send Message to All {tab === 'tasks' ? 'CNP' : 'Call Again'} ({filteredItems.length})
+                </button>
+                <button
+                  onClick={() => setLogsModalOpen(true)}
+                  className="px-4 py-2 bg-gray-800 text-white text-xs font-bold rounded-xl hover:bg-gray-900 transition shadow-sm"
+                >
+                  Bulk Logs
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex items-center justify-between gap-3">
+            {tab === 'replies' ? (
+              <div className="flex items-center gap-2 overflow-x-auto scrollbar-hide">
+                {[
+                  { label: `All (${buttonReplies.length})`, value: 'all' },
+                  { label: 'डॉक्टर से बात करनी है', value: 'डॉक्टर से बात करनी है' },
+                  { label: 'अभी जानकारी चाहिए', value: 'अभी जानकारी चाहिए' },
+                  { label: 'कॉल बैक करें', value: 'कॉल बैक करें' },
+                ].map(f => {
+                  const active = replyFilter === f.value;
+                  return (
+                    <button key={f.value}
+                      onClick={() => setReplyFilter(f.value)}
+                      className={`px-3.5 py-2 rounded-xl text-xs font-bold border whitespace-nowrap transition-all ${active
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-md'
+                        : 'bg-white text-gray-500 border-gray-100 hover:bg-gray-50'
+                      }`}>{f.label}</button>
+                  );
+                })}
+              </div>
+            ) : (
             <div className="flex items-center gap-2 overflow-x-auto scrollbar-hide">
               {[
                 { label: 'Today', value: 'today' },
@@ -330,9 +383,17 @@ export default function CNP() {
               })}
               <select
                 value={monthFilter}
-                onChange={e => setMonthFilter(Number(e.target.value))}
+                onChange={e => {
+                  const val = e.target.value === 'all' ? 'all' : Number(e.target.value);
+                  setMonthFilter(val);
+                  if (val === 'all') {
+                    setDateFilter('');
+                    setCallAgainDateFilter('');
+                  }
+                }}
                 className="px-3 py-2 rounded-xl border border-gray-100 bg-white text-xs font-bold text-gray-700 focus:outline-none focus:ring-2 focus:ring-red-400/20 transition shadow-sm"
               >
+                <option value="all">All Months</option>
                 {Array.from({ length: new Date().getMonth() + 1 }, (_, i) => (
                   <option key={i} value={i}>
                     {new Date(new Date().getFullYear(), i).toLocaleString('en-IN', { month: 'short' })}
@@ -340,6 +401,7 @@ export default function CNP() {
                 ))}
               </select>
             </div>
+            )}
             <div className="relative w-full md:w-1/2 flex items-center gap-2">
               <div className="relative flex-1">
                 <svg className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-300" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
@@ -376,7 +438,7 @@ export default function CNP() {
                     <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07A19.5 19.5 0 0 1 4.69 12a19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 3.6 1.27h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L7.91 8.91a16 16 0 0 0 6.18 6.18l.91-.91a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z" /><line x1="1" y1="1" x2="23" y2="23" />
                   </svg>
                 </div>
-                <p className="text-gray-500 text-sm font-medium">No {tab === 'tasks' ? 'CNP tasks' : 'call-again leads'} found</p>
+                <p className="text-gray-500 text-sm font-medium">No {tab === 'tasks' ? 'CNP tasks' : tab === 'callAgain' ? 'call-again leads' : 'WhatsApp button replies'} found</p>
               </div>
             ) : (
               <div className="space-y-2 pb-4">
@@ -396,10 +458,10 @@ export default function CNP() {
                     }}
                       className={`relative flex items-center gap-4 px-4 py-3.5 rounded-2xl cursor-pointer transition-all duration-200 border
                         ${isActive
-                          ? (tab === 'tasks' ? 'bg-red-50 border-red-200' : 'bg-amber-50 border-amber-200') + ' shadow-sm'
+                          ? (tab === 'tasks' ? 'bg-red-50 border-red-200' : tab === 'callAgain' ? 'bg-amber-50 border-amber-200' : 'bg-emerald-50 border-emerald-200') + ' shadow-sm'
                           : 'bg-white border-gray-100 hover:border-red-200 hover:bg-red-50/30'}`}>
                       
-                      <div className={`absolute left-0 top-3 bottom-3 w-1 rounded-r-full ${tab === 'tasks' ? 'bg-red-500' : 'bg-amber-500'}`} />
+                      <div className={`absolute left-0 top-3 bottom-3 w-1 rounded-r-full ${tab === 'tasks' ? 'bg-red-500' : tab === 'callAgain' ? 'bg-amber-500' : 'bg-emerald-500'}`} />
                       
                       <span className="text-[11px] font-bold text-gray-400 w-5 text-center shrink-0">{i + 1 + indexOffset}</span>
   
@@ -409,11 +471,21 @@ export default function CNP() {
   
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-semibold text-gray-800 truncate">{lead.name || item.title}</p>
-                        <div className="flex items-center gap-2 mt-0.5">
+                        <div className="flex items-center gap-2 mt-0.5 flex-wrap">
                           <span className="text-xs text-gray-400">{lead.phone || 'No Phone'}</span>
                           {tab === 'tasks' && (
                             <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md ${item.cnpCount >= 3 ? 'bg-red-100 text-red-600' : 'bg-gray-100 text-gray-500'}`}>
                               {item.cnpCount || 1}/3
+                            </span>
+                          )}
+                          {tab === 'replies' && item.replyText && (
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-700">
+                              {item.replyText}
+                            </span>
+                          )}
+                          {tab === 'replies' && item.sourceTab && (
+                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-gray-100 text-gray-600 uppercase">
+                              {item.sourceTab}
                             </span>
                           )}
                           {(lead.department || item.department) && <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-blue-50 text-blue-600 uppercase">{lead.department || item.department}</span>}
@@ -422,7 +494,7 @@ export default function CNP() {
   
                       <div className="hidden sm:flex flex-col items-end gap-1 shrink-0">
                         <span className="text-[10px] font-bold text-gray-400 uppercase tracking-widest">
-                          {new Date(item.lastCnpAt || item.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
+                          {new Date(tab === 'replies' ? (item.replyAt || item.createdAt) : (item.lastCnpAt || item.createdAt)).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
                         </span>
                         {item.assignedTo?.name && (
                           <span className="text-[10px] text-gray-400">By {item.assignedTo.name}</span>
@@ -1025,6 +1097,17 @@ export default function CNP() {
           </form>
         </Modal>
       )}
+      <BulkMessageModal
+        isOpen={bulkModalOpen}
+        onClose={() => setBulkModalOpen(false)}
+        currentFilter={tab === 'tasks' ? 'cnp' : 'call_again'}
+        items={filteredItems}
+        totalCount={filteredItems.length}
+      />
+      <BulkMessageLogsModal
+        isOpen={logsModalOpen}
+        onClose={() => setLogsModalOpen(false)}
+      />
     </div>
   );
 }

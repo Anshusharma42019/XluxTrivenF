@@ -102,6 +102,7 @@ export const deleteTask = (id) => { clearTaskCache(); return API.delete(`/tasks/
 export const addTaskNote = (id, text) => API.post(`/tasks/${id}/notes`, { text }).then(r => r.data.data);
 
 export const getCnpRecords = (params, refresh = false) => cachedTaskGet('/cnp', params, { bypass: refresh });
+export const getCnpButtonReplies = (params, refresh = false) => cachedTaskGet('/cnp/button-replies', params, { bypass: refresh });
 export const incrementCnpCount = (id) => { clearTaskCache(); return API.patch(`/cnp/${id}/increment`).then(r => r.data.data); };
 export const deleteCnpRecord = (id) => { clearTaskCache(); return API.delete(`/cnp/${id}`); };
 

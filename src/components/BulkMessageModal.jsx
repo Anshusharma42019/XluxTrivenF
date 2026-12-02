@@ -22,7 +22,8 @@ export default function BulkMessageModal({ isOpen, onClose, currentFilter, items
     { id: 'sys3', name: 'crm_bulk_cnp_xd', language: 'en', display: 'CNP Template' },
     { id: 'sys4', name: 'crm_bulk_callagain_sz', language: 'en', display: 'Call Again Template' },
     { id: 'sys5', name: 'crm_bulk_not_interested', language: 'en', display: 'Not Interested Template' },
-    { id: 'sys6', name: 'booking_', language: 'hi', display: 'Booking Template' }
+    { id: 'sys6', name: 'booking_', language: 'hi', display: 'Booking Template' },
+    { id: 'sys7', name: 'weekly', language: 'en', display: 'Weekly Template (weekly)' }
   ];
 
   useEffect(() => {
