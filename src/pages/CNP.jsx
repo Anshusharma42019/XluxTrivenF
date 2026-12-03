@@ -21,6 +21,7 @@ import {
   updateTask,
   deleteCnpRecord,
   createTask,
+  clearTaskCache,
 } from "../services/task.service";
 import Modal from "../components/ui/Modal";
 import BulkMessageModal from "../components/BulkMessageModal";
@@ -101,7 +102,8 @@ export default function CNP() {
   const openTaskModal = (item) => {
     const lead = item.lead || {};
     const defaultAssignedTo = (user?.role === 'sales' || !item.assignedTo?._id) ? (user?._id || '') : (item.assignedTo?._id || user?._id || '');
-    setTaskForm({ title: lead.name || item.title || '', phone: lead.phone || '', problem: lead.problem || '', age: '', weight: '', height: '', otherProblems: '', problemDuration: '', price: '', reminderAt: '', dueDate: todayISO(), cityVillageType: 'city', cityVillage: '', houseNo: '', postOffice: '', district: '', landmark: '', pincode: '', state: '', type: 'task', priority: 'medium', lead: lead._id || '', assignedTo: defaultAssignedTo, cnpRecordId: item._id, isCallAgain: tab === 'callAgain' });
+    const isCa = tab === 'callAgain' || (tab === 'replies' && item.sourceTab === 'Call Again');
+    setTaskForm({ title: lead.name || item.title || '', phone: lead.phone || '', problem: lead.problem || '', age: '', weight: '', height: '', otherProblems: '', problemDuration: '', price: '', reminderAt: '', dueDate: todayISO(), cityVillageType: 'city', cityVillage: '', houseNo: '', postOffice: '', district: '', landmark: '', pincode: '', state: '', type: 'task', priority: 'medium', lead: lead._id || '', assignedTo: defaultAssignedTo, cnpRecordId: item._id, isCallAgain: isCa });
     setTaskError('');
     setTaskModal(true);
   };
@@ -144,9 +146,12 @@ export default function CNP() {
       // Optimistically remove from list so item leaves current page list immediately
       setCnpTasks(prev => prev.filter(t => t._id !== cnpRecordId && t.lead?._id !== payload.lead));
       setCallAgainLeads(prev => prev.filter(r => r._id !== cnpRecordId && r.lead?._id !== payload.lead));
+      setButtonReplies(prev => prev.filter(r => r._id !== cnpRecordId && r.lead?._id !== payload.lead));
 
+      clearTaskCache();
       setTaskModal(false);
       setSelected(null);
+      setSelectedLeadDetail(null);
       load(dateFilter, callAgainDateFilter, department);
     } catch (err) { setTaskError(err.response?.data?.message || 'Failed'); }
     finally { setTaskLoading(false); }
@@ -236,17 +241,24 @@ export default function CNP() {
     setUpdating(leadId);
     try {
       await updateLead(leadId, { status, cnp: false });
-      if (taskId) await deleteCnpRecord(taskId);
-      // For Call Again tab, mark the call-again record as done
-      if (tab === 'callAgain' && selected?._id) {
-        try { await updateCallAgain(selected._id, { status: 'done' }); } catch { }
+      const isCnpSource = tab === 'tasks' || (tab === 'replies' && selected?.sourceTab === 'CNP');
+      const isCallAgainSource = tab === 'callAgain' || (tab === 'replies' && selected?.sourceTab === 'Call Again');
+
+      const recordId = taskId || selected?._id;
+      if (isCnpSource && recordId) {
+        await deleteCnpRecord(recordId).catch(() => {});
       }
-      if (tab === 'tasks') {
-        setCnpTasks(prev => prev.filter(t => t._id !== taskId));
-      } else {
-        setCallAgainLeads(prev => prev.filter(r => r._id !== selected?._id));
+      if (isCallAgainSource && selected?._id) {
+        await updateCallAgain(selected._id, { status: status === 'closed_lost' ? 'closed_lost' : 'done' }).catch(() => {});
       }
+
+      setCnpTasks(prev => prev.filter(t => t._id !== recordId && t.lead?._id !== leadId));
+      setCallAgainLeads(prev => prev.filter(r => r._id !== selected?._id && r.lead?._id !== leadId));
+      setButtonReplies(prev => prev.filter(r => r._id !== selected?._id && r.lead?._id !== leadId));
+
+      clearTaskCache();
       setSelected(null);
+      setSelectedLeadDetail(null);
       load(dateFilter, callAgainDateFilter, department);
     } catch { } finally { setUpdating(null); }
   };
