@@ -186,7 +186,7 @@ export default function Account() {
     } else if (p === 'all') {
       setFrom(''); setTo('');
     }
-  }, []);
+  },[]);
 
   useEffect(() => {
     applyPresetDates('month');

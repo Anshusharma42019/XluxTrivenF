@@ -26,7 +26,7 @@ import StatCard from '../components/ui/StatCard';
 import { useToast } from '../context/ToastContext';
 
 export default function TelecallingDesk() {
-  const { showToast } = useToast();
+  const toast = useToast();
   const [tab, setTab] = useState('leaderboard'); // 'leaderboard' | 'logs' | 'missed' | 'duplicates' | 'apk'
   const [timeFilter, setTimeFilter] = useState('today');
   const [deptFilter, setDeptFilter] = useState('all');
@@ -132,14 +132,14 @@ export default function TelecallingDesk() {
   }, [timeFilter, mainCustomStart, mainCustomEnd]);
 
   // Load Overview Stats & Leaderboard
-  const loadStats = useCallback(async () => {
+  const loadStats = useCallback(async (refresh = false) => {
     try {
       const { startDate, endDate } = getDateRange();
       const res = await callSvc.getCallingStats({
         startDate,
         endDate,
         department: deptFilter !== 'all' ? deptFilter : undefined,
-      });
+      }, refresh);
       const data = res?.data?.data !== undefined ? res.data.data : (res?.data !== undefined ? res.data : res);
       if (data) {
         setSummary(data.summary || {});
@@ -170,9 +170,9 @@ export default function TelecallingDesk() {
   }, [page, deptFilter, search]);
 
   // Load Missed Calls
-  const loadMissed = useCallback(async () => {
+  const loadMissed = useCallback(async (refresh = false) => {
     try {
-      const res = await callSvc.getPendingMissedCalls({ page: 1, limit: 50 });
+      const res = await callSvc.getPendingMissedCalls({ page: 1, limit: 50 }, refresh);
       const data = res?.data?.data !== undefined ? res.data.data : (res?.data !== undefined ? res.data : res);
       if (data) {
         setMissedCalls(data.logs || []);
@@ -454,10 +454,10 @@ export default function TelecallingDesk() {
   const handleResolveMissed = async (id) => {
     try {
       await callSvc.resolveMissedCall(id);
-      showToast?.('Missed call marked as resolved', 'success');
-      loadMissed();
+      toast?.success?.('Missed call marked as resolved');
+      await Promise.all([loadMissed(true), loadStats(true)]);
     } catch (e) {
-      showToast?.('Failed to resolve missed call', 'error');
+      toast?.error?.('Failed to resolve missed call');
     }
   };
 
@@ -665,13 +665,14 @@ export default function TelecallingDesk() {
                   <th className="px-4 py-3 text-center">Missed Received</th>
                   <th className="px-4 py-3 text-right">Total Talk-Time</th>
                   <th className="px-4 py-3 text-right">Avg Call Duration</th>
+                  <th className="px-4 py-3 text-center">Phone Sync</th>
                   <th className="px-4 py-3 text-center">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
                 {leaderboard.length === 0 ? (
                   <tr>
-                    <td colSpan="9" className="text-center py-8 text-gray-400">
+                    <td colSpan="10" className="text-center py-8 text-gray-400">
                       No call logs recorded for the selected time period.
                     </td>
                   </tr>
@@ -730,6 +731,39 @@ export default function TelecallingDesk() {
                         </td>
                         <td className="px-4 py-3 text-right text-gray-500">
                           {fmtDuration(agent.avgDuration)}
+                        </td>
+                        <td className="px-4 py-3 text-center">
+                          {(() => {
+                            const h = agent.callSyncHealth;
+                            if (!h?.lastSyncAt) {
+                              return <span className="text-[11px] text-gray-400">No Sync</span>;
+                            }
+                            if (h.permissionsGranted === false) {
+                              return (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-950/40 dark:text-rose-400 border border-rose-300">
+                                  Perm Off
+                                </span>
+                              );
+                            }
+                            const mins = Math.max(0, Math.floor((Date.now() - new Date(h.lastSyncAt).getTime()) / 60000));
+                            const label = mins < 2 ? 'Just now' : mins < 60 ? `${mins}m ago` : `${Math.floor(mins / 60)}h ago`;
+                            const badgeCls =
+                              mins <= 60
+                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border-emerald-300'
+                                : mins <= 360
+                                ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border-amber-300'
+                                : 'bg-rose-100 text-rose-700 dark:bg-rose-950/40 dark:text-rose-400 border-rose-300';
+                            return (
+                              <div className="inline-flex flex-col items-center gap-0.5">
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${badgeCls}`}>
+                                  {label}
+                                </span>
+                                {h.appVersion && (
+                                  <span className="text-[9px] text-gray-400">v{h.appVersion}</span>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="px-4 py-3 text-center">
                           <button

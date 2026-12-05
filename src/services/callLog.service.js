@@ -112,7 +112,8 @@ export const getPendingMissedCalls = (params, refresh = false) => {
   return cachedCallGet('/call-logs/missed', params, { bypass: refresh });
 };
 
-export const resolveMissedCall = (id) => {
+export const resolveMissedCall = async (id) => {
+  const res = await API.patch(`/call-logs/missed/${id}/resolve`);
   clearCallLogCache();
-  return API.patch(`/call-logs/missed/${id}/resolve`);
+  return res;
 };
