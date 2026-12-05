@@ -92,7 +92,6 @@ export default function Layout() {
   const { success: toastSuccess, info: toastInfo } = useToast();
   const [attStatus, setAttStatus] = useState(null);
   const [attLoading, setAttLoading] = useState(false);
-  const [pendingCnpReminders, setPendingCnpReminders] = useState([]);
   const lastNotifRef = useRef(null);
   const [commissionStats, setCommissionStats] = useState(null);
   const [shiftTime, setShiftTime] = useState('00h 00m 00s');
@@ -344,13 +343,11 @@ export default function Layout() {
     let active = true;
     const poll = async () => {
       try {
-        const res = await getNotifications({ limit: 10 });
+        const res = await getNotifications({ limit: 1 });
         if (active) {
           setUnreadCount(res.unreadCount || 0);
-          const list = res.notifications || [];
-          setPendingCnpReminders(list.filter((n) => !n.isRead && n.type === 'cnp_call'));
-          if (list.length > 0) {
-            const latest = list[0];
+          if (res.notifications && res.notifications.length > 0) {
+            const latest = res.notifications[0];
             if (lastNotifRef.current && lastNotifRef.current !== latest._id) {
               if (latest.type === 'task' || latest.type === 'lead_assigned') {
                 toastSuccess(latest.message || 'New Lead or Task Assigned!', '🔔 NEW ALERT');
@@ -759,23 +756,6 @@ export default function Layout() {
 
         {/* Main content */}
         <main className="flex-1 overflow-y-auto p-main md:p-6 min-w-0 pb-safe">
-          {pendingCnpReminders.length > 0 && (
-            <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-700 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-sm">
-              <div className="flex items-center gap-2 text-xs font-semibold text-amber-900 dark:text-amber-200">
-                <span className="inline-block w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
-                <span>
-                  CNP Callback Pending ({pendingCnpReminders.length}):{' '}
-                  {pendingCnpReminders[0].message}
-                </span>
-              </div>
-              <button
-                onClick={() => navigate('/notifications')}
-                className="text-xs font-bold text-amber-800 dark:text-amber-300 underline"
-              >
-                View All
-              </button>
-            </div>
-          )}
           <Outlet />
         </main>
       </div>
