@@ -203,6 +203,11 @@ export default function ShipmaxxFollowup() {
   const [completedPage, setCompletedPage] = useState(1);
   const [completedLoading, setCompletedLoading] = useState(false);
   const [showCompleted, setShowCompleted] = useState(false);
+  const [showNotInterested, setShowNotInterested] = useState(false);
+  const [notInterestedList, setNotInterestedList] = useState([]);
+  const [notInterestedTotal, setNotInterestedTotal] = useState(0);
+  const [notInterestedPage, setNotInterestedPage] = useState(1);
+  const [notInterestedLoading, setNotInterestedLoading] = useState(false);
   const [bookedSearchAll, setBookedSearchAll] = useState([]); // all booked kits for searched phone
   const [showAddonForm, setShowAddonForm] = useState(false);
   const [addonFields, setAddonFields] = useState({ medicine: '', price: '', notes: '' });
@@ -261,6 +266,10 @@ export default function ShipmaxxFollowup() {
   });
   const [supportStaffList, setSupportStaffList] = useState([]);
   const [autoAssigning, setAutoAssigning] = useState(false);
+  const [autoDistModalOpen, setAutoDistModalOpen] = useState(false);
+  const [distAllocations, setDistAllocations] = useState({}); // { [staffId]: number }
+  const [distReassignAll, setDistReassignAll] = useState(true);
+  const [distDepartment, setDistDepartment] = useState('all');
   const [attStatus, setAttStatus] = useState(null);
   const [attLoading, setAttLoading] = useState(false);
 
@@ -273,7 +282,8 @@ export default function ShipmaxxFollowup() {
     try {
       const res = await attendanceSvc.checkIn();
       setAttStatus(res);
-      await loadSupportStaff();
+      const staffRes = await api.get('/shipmaxx/support-staff').catch(() => null);
+      if (Array.isArray(staffRes?.data?.data)) setSupportStaffList(staffRes.data.data);
       await load(false);
     } catch (err) {
       alert(err.response?.data?.message || 'Check-in failed');
@@ -366,6 +376,17 @@ export default function ShipmaxxFollowup() {
     finally { setCompletedLoading(false); }
   }, [completedList.length]);
 
+  const loadNotInterested = useCallback(async (silent = false, pg = 1, q = '') => {
+    if (!silent && notInterestedList.length === 0) setNotInterestedLoading(true);
+    try {
+      const res = await smxSvc.getCompletedFollowUps({ page: pg, per_page: PER_PAGE, not_interested: 'true', search: q || undefined });
+      const dataList = Array.isArray(res.data?.data?.data) ? res.data.data.data : [];
+      setNotInterestedList(dataList);
+      setNotInterestedTotal(res.data?.data?.total || 0);
+    } catch { }
+    finally { setNotInterestedLoading(false); }
+  }, [notInterestedList.length]);
+
   const syncAndLoad = async () => {
     setSyncing(true);
     try { await smxSvc.syncShipmaxx(); } catch { }
@@ -376,7 +397,8 @@ export default function ShipmaxxFollowup() {
   const autoFetch = useCallback((silent) => {
     load(silent);
     if (showCompleted) loadCompleted(silent, completedPage, search);
-  }, [load, loadCompleted, showCompleted, completedPage, search]);
+    if (showNotInterested) loadNotInterested(silent, notInterestedPage, search);
+  }, [load, loadCompleted, loadNotInterested, showCompleted, showNotInterested, completedPage, notInterestedPage, search]);
 
   useAutoRefresh(autoFetch, 15000);
 
@@ -388,18 +410,95 @@ export default function ShipmaxxFollowup() {
       }
     }).catch(() => {});
 
-    load(false).then(() => loadCompleted(false, 1));
+    load(false).then(() => {
+      loadCompleted(false, 1);
+      loadNotInterested(false, 1);
+    });
     api.get('/shipmaxx/support-staff')
       .then(res => setSupportStaffList(Array.isArray(res.data?.data) ? res.data.data : []))
       .catch(() => {});
-  }, [load, loadCompleted, updateUser]);
+  }, [load, loadCompleted, loadNotInterested, updateUser]);
 
-  const handleAutoAssignEqually = async () => {
-    if (!window.confirm('Distribute all unassigned follow-ups equally among active support staff?')) return;
+  const openAutoDistModal = async () => {
+    setAutoDistModalOpen(true);
+    let staff = supportStaffList;
+    try {
+      const res = await api.get('/shipmaxx/support-staff');
+      if (Array.isArray(res.data?.data)) {
+        staff = res.data.data;
+        setSupportStaffList(staff);
+      }
+    } catch {}
+
+    const hasSavedPct = staff.some(s => s.followupPercentage !== null && s.followupPercentage !== undefined);
+    const nextMap = {};
+    if (hasSavedPct) {
+      staff.forEach(s => {
+        nextMap[s._id] = s.followupPercentage ?? 0;
+      });
+    } else {
+      const present = staff.filter(s => s.isPresentToday);
+      const pool = present.length > 0 ? present : staff;
+      const each = pool.length > 0 ? Math.floor(100 / pool.length) : 0;
+      let rem = pool.length > 0 ? 100 - each * pool.length : 0;
+      staff.forEach(s => {
+        if (pool.some(p => String(p._id) === String(s._id))) {
+          nextMap[s._id] = each + (rem > 0 ? 1 : 0);
+          if (rem > 0) rem--;
+        } else {
+          nextMap[s._id] = 0;
+        }
+      });
+    }
+    setDistAllocations(nextMap);
+    setDistDepartment(department && department !== 'all' ? department : 'all');
+    setDistReassignAll(true);
+  };
+
+  const applyEqualSplit = (presentOnly = true) => {
+    const filteredStaff = supportStaffList.filter(s => {
+      if (distDepartment !== 'all' && !isDeptMatch(s.departments, distDepartment)) return false;
+      if (presentOnly && !s.isPresentToday) return false;
+      return true;
+    });
+    const pool = filteredStaff.length > 0 ? filteredStaff : supportStaffList.filter(s => distDepartment === 'all' || isDeptMatch(s.departments, distDepartment));
+    const nextMap = {};
+    const each = pool.length > 0 ? Math.floor(100 / pool.length) : 0;
+    let rem = pool.length > 0 ? 100 - each * pool.length : 0;
+    supportStaffList.forEach(s => {
+      if (pool.some(p => String(p._id) === String(s._id))) {
+        nextMap[s._id] = each + (rem > 0 ? 1 : 0);
+        if (rem > 0) rem--;
+      } else {
+        nextMap[s._id] = 0;
+      }
+    });
+    setDistAllocations(nextMap);
+  };
+
+  const handleAutoAssignSubmit = async (e) => {
+    e.preventDefault();
+    const allocations = Object.entries(distAllocations).map(([staffId, pct]) => ({
+      staffId,
+      percentage: Math.max(0, Math.min(100, Number(pct) || 0)),
+    }));
+    const totalPct = allocations.reduce((sum, a) => sum + a.percentage, 0);
+    if (totalPct <= 0) {
+      alert('Please set at least one staff member above 0%.');
+      return;
+    }
+
     setAutoAssigning(true);
     try {
-      const res = await api.post('/shipmaxx/followups/auto-assign');
-      alert(res.data?.message || 'Follow-ups distributed equally!');
+      const res = await api.post('/shipmaxx/followups/auto-assign', {
+        allocations,
+        reassignAll: distReassignAll,
+        department: distDepartment === 'all' ? null : distDepartment,
+      });
+      setAutoDistModalOpen(false);
+      alert(res.data?.message || 'Follow-ups distributed!');
+      const staffRes = await api.get('/shipmaxx/support-staff').catch(() => null);
+      if (Array.isArray(staffRes?.data?.data)) setSupportStaffList(staffRes.data.data);
       await load(true);
     } catch (err) {
       alert(err.response?.data?.message || 'Failed to auto-assign');
@@ -419,7 +518,7 @@ export default function ShipmaxxFollowup() {
     return () => clearTimeout(timer);
   }, [search]);
 
-  // Re-fetch completed list when search changes while on Done tab with debounce
+  // Re-fetch completed or not-interested list when search changes while on those tabs with debounce
   useEffect(() => {
     if (showCompleted) {
       setCompletedPage(1);
@@ -428,7 +527,14 @@ export default function ShipmaxxFollowup() {
       }, 300);
       return () => clearTimeout(timer);
     }
-  }, [search, showCompleted, loadCompleted]);
+    if (showNotInterested) {
+      setNotInterestedPage(1);
+      const timer = setTimeout(() => {
+        loadNotInterested(false, 1, search ? search.trim() : '');
+      }, 300);
+      return () => clearTimeout(timer);
+    }
+  }, [search, showCompleted, showNotInterested, loadCompleted, loadNotInterested]);
 
   // Auto-switch to Done tab when active has NO results but bookedSearchAll has matches
   useEffect(() => {
@@ -558,6 +664,54 @@ export default function ShipmaxxFollowup() {
       if (selected && String(selected._id) === String(oid)) setSelected(prev => prev ? { ...prev, sent_to_verification: true } : prev);
     } catch (e) { alert(e?.response?.data?.message || e.message); }
     finally { setDoneLoading(null); }
+  };
+
+  const handleToggleNotInterested = async (oid, markNotInterested = true) => {
+    const idStr = String(oid);
+    let reason = '';
+    if (markNotInterested) {
+      const input = window.prompt('Mark as "No Medicine Needed" (stops future follow-ups).\nOptional reason / note:', noteText.trim() || 'Ab dawa nahi chahiye');
+      if (input === null) return; // cancelled
+      reason = input.trim();
+    } else {
+      if (!window.confirm('Restore this customer back to active pending follow-ups?')) return;
+    }
+
+    setDoneLoading(idStr);
+    try {
+      const res = await smxSvc.toggleNotInterested(idStr, markNotInterested, reason);
+      const updatedOrder = res.data?.data;
+      if (markNotInterested) {
+        const orderData = (selected && String(selected._id) === idStr) ? selected : all.find(o => String(o._id) === idStr);
+        setAll(prev => prev.filter(o => String(o._id) !== idStr));
+        setCompletedList(prev => prev.filter(o => String(o._id) !== idStr));
+        if (orderData) {
+          const stoppedOrder = {
+            ...orderData,
+            ...(updatedOrder || {}),
+            not_interested: true,
+            followup_done: true,
+          };
+          setNotInterestedList(prev => {
+            const exists = prev.some(o => String(o._id) === idStr);
+            if (exists) return prev.map(o => String(o._id) === idStr ? stoppedOrder : o);
+            setNotInterestedTotal(t => t + 1);
+            return [stoppedOrder, ...prev];
+          });
+        }
+        setSelected(null);
+      } else {
+        setNotInterestedList(prev => prev.filter(o => String(o._id) !== idStr));
+        setNotInterestedTotal(t => Math.max(0, t - 1));
+        setCompletedList(prev => prev.filter(o => String(o._id) !== idStr));
+        setSelected(null);
+        await load(true);
+      }
+    } catch (e) {
+      alert(e?.response?.data?.message || e.message);
+    } finally {
+      setDoneLoading(null);
+    }
   };
 
   const saveNote = async () => {
@@ -940,28 +1094,28 @@ export default function ShipmaxxFollowup() {
       {/* ── Main Stage Navigation Bar ── */}
       <div className="bg-white rounded-2xl border border-gray-100 p-1.5 shadow-xs overflow-x-auto no-scrollbar flex items-center gap-1.5">
         <button
-          onClick={() => { setShowCompleted(false); setFilterFollowupNum(''); setPage(1); }}
+          onClick={() => { setShowCompleted(false); setShowNotInterested(false); setFilterFollowupNum(''); setPage(1); }}
           className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 whitespace-nowrap cursor-pointer ${
-            !showCompleted && !filterFollowupNum
+            !showCompleted && !showNotInterested && !filterFollowupNum
               ? 'bg-gray-900 text-white shadow-sm'
               : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
           }`}
         >
           <span>All Pending</span>
           <span className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
-            !showCompleted && !filterFollowupNum ? 'bg-white/20 text-white' : 'bg-gray-100 text-gray-700'
+            !showCompleted && !showNotInterested && !filterFollowupNum ? 'bg-white/20 text-white' : 'bg-gray-100 text-gray-700'
           }`}>
             {dateFilterMode === 'all' ? staffScopedAll.length : allPendingDateCount}
           </span>
         </button>
 
         {followupNumbers.map(n => {
-          const isAct = !showCompleted && filterFollowupNum === String(n);
+          const isAct = !showCompleted && !showNotInterested && filterFollowupNum === String(n);
           const count = dateFilterMode === 'all' ? (dueCounts[n] || 0) : (stageDateCounts[n] || 0);
           return (
             <button
               key={n}
-              onClick={() => { setShowCompleted(false); setFilterFollowupNum(String(n)); setPage(1); }}
+              onClick={() => { setShowCompleted(false); setShowNotInterested(false); setFilterFollowupNum(String(n)); setPage(1); }}
               className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 whitespace-nowrap cursor-pointer ${
                 isAct
                   ? 'bg-emerald-600 text-white shadow-sm'
@@ -984,36 +1138,54 @@ export default function ShipmaxxFollowup() {
         })}
 
         <button
-          onClick={() => { setShowCompleted(false); setFilterFollowupNum('replies'); setPage(1); }}
+          onClick={() => { setShowCompleted(false); setShowNotInterested(false); setFilterFollowupNum('replies'); setPage(1); }}
           className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 whitespace-nowrap cursor-pointer ${
-            !showCompleted && filterFollowupNum === 'replies'
+            !showCompleted && !showNotInterested && filterFollowupNum === 'replies'
               ? 'bg-sky-600 text-white shadow-sm'
               : 'text-sky-700 hover:bg-sky-50'
           }`}
         >
           <span>Replies</span>
           <span className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
-            !showCompleted && filterFollowupNum === 'replies' ? 'bg-white/20 text-white' : 'bg-sky-100 text-sky-800'
+            !showCompleted && !showNotInterested && filterFollowupNum === 'replies' ? 'bg-white/20 text-white' : 'bg-sky-100 text-sky-800'
           }`}>
             {unreadRepliesCount}
           </span>
         </button>
 
-        <button
-          onClick={() => { setShowCompleted(true); setCompletedPage(1); loadCompleted(false, 1, search); }}
-          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 whitespace-nowrap cursor-pointer ml-auto ${
-            showCompleted
-              ? 'bg-gray-800 text-white shadow-sm'
-              : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
-          }`}
-        >
-          <span>Done</span>
-          <span className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
-            showCompleted ? 'bg-white/20 text-white' : 'bg-gray-100 text-gray-700'
-          }`}>
-            {completedTotal}
-          </span>
-        </button>
+        <div className="flex items-center gap-1.5 ml-auto shrink-0">
+          <button
+            onClick={() => { setShowNotInterested(true); setShowCompleted(false); setNotInterestedPage(1); loadNotInterested(false, 1, search); }}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 whitespace-nowrap cursor-pointer ${
+              showNotInterested
+                ? 'bg-rose-600 text-white shadow-sm'
+                : 'text-rose-700 hover:bg-rose-50'
+            }`}
+          >
+            <span>No Medicine</span>
+            <span className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
+              showNotInterested ? 'bg-white/20 text-white' : 'bg-rose-100 text-rose-800'
+            }`}>
+              {notInterestedTotal}
+            </span>
+          </button>
+
+          <button
+            onClick={() => { setShowCompleted(true); setShowNotInterested(false); setCompletedPage(1); loadCompleted(false, 1, search); }}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 whitespace-nowrap cursor-pointer ${
+              showCompleted
+                ? 'bg-gray-800 text-white shadow-sm'
+                : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
+            }`}
+          >
+            <span>Done</span>
+            <span className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
+              showCompleted ? 'bg-white/20 text-white' : 'bg-gray-100 text-gray-700'
+            }`}>
+              {completedTotal}
+            </span>
+          </button>
+        </div>
       </div>
 
       {/* ── Streamlined Unified Sub-Filters & Command Bar ── */}
@@ -1271,9 +1443,9 @@ export default function ShipmaxxFollowup() {
 
             {canManage && (
               <button
-                onClick={handleAutoAssignEqually}
+                onClick={openAutoDistModal}
                 disabled={autoAssigning}
-                title="Distribute unassigned follow-ups equally among active support staff"
+                title="Configure percentage & distribute follow-ups among support staff"
                 className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 shadow-xs hover:shadow hover:-translate-y-0.5 transition active:scale-95 disabled:opacity-50 cursor-pointer shrink-0"
               >
                 <svg className={`w-3.5 h-3.5 ${autoAssigning ? 'animate-spin' : ''}`} fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
@@ -1313,8 +1485,81 @@ export default function ShipmaxxFollowup() {
 
       {error && <div className="bg-red-50 border border-red-100 rounded-2xl px-6 py-4 text-red-600 text-sm font-bold shadow-sm">{error}</div>}
 
-      {/* ── Completed Table ── */}
-      {showCompleted ? (
+      {/* ── No Medicine Needed Table ── */}
+      {showNotInterested ? (
+        <div className="premium-card overflow-hidden">
+          {notInterestedLoading ? (
+            <div className="flex items-center justify-center h-64 gap-3 text-gray-400">
+              <div className="w-5 h-5 border-2 border-rose-500 border-t-transparent rounded-full animate-spin" />Loading No Medicine Needed list...
+            </div>
+          ) : notInterestedList.filter(o => (!isSupportStaff || isDeptMatch(user?.departments, o.department)) && (!department || department === 'all' || isDeptMatch([department], o.department))).length === 0 ? (
+            <div className="p-20 text-center">
+              <div className="w-20 h-20 rounded-[2.5rem] bg-rose-50 flex items-center justify-center mx-auto mb-6 text-rose-300">
+                <svg className="w-10 h-10" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M18.364 18.364A9 9 0 0 0 5.636 5.636m12.728 12.728A9 9 0 0 1 5.636 5.636m12.728 12.728L5.636 5.636" /></svg>
+              </div>
+              <p className="text-xl font-bold text-gray-400">{search ? 'No matching records found' : 'No customers marked as "No Medicine Needed" yet'}</p>
+            </div>
+          ) : (
+            <div className="divide-y divide-gray-50/50">
+              {notInterestedList
+                .filter(o => (!isSupportStaff || isDeptMatch(user?.departments, o.department)) && (!department || department === 'all' || isDeptMatch([department], o.department)))
+                .map((o, i) => (
+                  <div key={o._id} className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-rose-50/20 transition-colors">
+                    <div className="flex items-center gap-3 min-w-0 w-full sm:w-auto">
+                      <div className={`w-10 h-10 rounded-xl bg-gradient-to-br ${ROLE_GRADIENT[i % 5]} flex items-center justify-center text-white font-black shrink-0 shadow`}>{initials(o.billing_customer_name)}</div>
+                      <div className="min-w-0 flex-1">
+                        <p className="font-bold text-gray-800 text-sm truncate">
+                          {o.billing_customer_name}
+                          <span className={`ml-2 px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider border ${(o.kit_number || 1) === 1 ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-purple-50 text-purple-700 border-purple-200'}`}>
+                            {(o.kit_number || 1) === 1 ? 'Kit 1 (New)' : `Kit ${o.kit_number || 1} (Old)`}
+                          </span>
+                          <span className={`ml-1 px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider border ${(o.department || 'migraine').toLowerCase() === 'piles' ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-sky-50 text-sky-800 border-sky-200'}`}>
+                            {(o.department || 'migraine').toLowerCase() === 'piles' ? 'Piles' : 'Migraine'}
+                          </span>
+                          <span className="ml-1 px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider bg-rose-50 text-rose-700 border border-rose-200">
+                            ✕ No Medicine Needed
+                          </span>
+                        </p>
+                        <p className="text-[10px] text-gray-400 font-mono mt-0.5 truncate">{o.billing_phone} · {o.awb_code}</p>
+                        {o.not_interested_reason && (
+                          <p className="text-[11px] font-semibold text-rose-700 mt-0.5 truncate">Reason: {o.not_interested_reason}</p>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-end gap-2 shrink-0">
+                      <span className="text-sm font-black text-gray-700 mr-2">₹{o.sub_total}</span>
+                      <button
+                        onClick={() => handleToggleNotInterested(o._id, false)}
+                        disabled={doneLoading === String(o._id)}
+                        className="px-3 py-2 sm:py-1.5 rounded-xl text-[10px] font-black uppercase tracking-widest bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-600 hover:text-white transition disabled:opacity-50 cursor-pointer"
+                      >
+                        {doneLoading === String(o._id) ? '...' : 'Restore'}
+                      </button>
+                      <button onClick={() => handleSelect(o)} className="w-10 h-10 flex items-center justify-center rounded-xl bg-gray-100 text-gray-700 hover:bg-rose-600 hover:text-white transition-all shadow-sm shrink-0 cursor-pointer">
+                        <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path strokeLinecap="round" strokeLinejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+            </div>
+          )}
+          {(() => { const tp = Math.ceil(notInterestedTotal / PER_PAGE); return tp > 1 ? (
+            <div className="flex items-center justify-between px-6 py-4 border-t border-gray-100 bg-gray-50/50">
+              <span className="text-[11px] font-black text-gray-400 uppercase tracking-widest">Page {notInterestedPage} of {tp}</span>
+              <div className="flex items-center gap-2">
+                <button onClick={() => { const p = Math.max(1, notInterestedPage - 1); setNotInterestedPage(p); loadNotInterested(false, p, search); }} disabled={notInterestedPage === 1}
+                  className="w-8 h-8 flex items-center justify-center rounded-lg border border-gray-200 text-gray-500 hover:bg-white disabled:opacity-30 transition-all">
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="m15 18-6-6 6-6" /></svg>
+                </button>
+                <button onClick={() => { const p = Math.min(tp, notInterestedPage + 1); setNotInterestedPage(p); loadNotInterested(false, p, search); }} disabled={notInterestedPage === tp}
+                  className="w-8 h-8 flex items-center justify-center rounded-lg border border-gray-200 text-gray-500 hover:bg-white disabled:opacity-30 transition-all">
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="m9 18 6-6-6-6" /></svg>
+                </button>
+              </div>
+            </div>
+          ) : null; })()}
+        </div>
+      ) : showCompleted ? (
         <div className="premium-card overflow-hidden">
           {completedLoading ? (
             <div className="flex items-center justify-center h-64 gap-3 text-gray-400">
@@ -1342,6 +1587,11 @@ export default function ShipmaxxFollowup() {
                         <span className={`ml-1 px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider border ${(o.department || 'migraine').toLowerCase() === 'piles' ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-sky-50 text-sky-800 border-sky-200'}`}>
                           {(o.department || 'migraine').toLowerCase() === 'piles' ? 'Piles' : 'Migraine'}
                         </span>
+                        {o.not_interested && (
+                          <span className="ml-1 px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider bg-rose-50 text-rose-700 border border-rose-200">
+                            ✕ No Medicine Needed
+                          </span>
+                        )}
                       </p>
                       <p className="text-[10px] text-gray-400 font-mono mt-0.5 truncate">{o.billing_phone} · {o.awb_code}</p>
                       {o.interakt_reply_text && !o.interakt_reply_read && (
@@ -2088,6 +2338,38 @@ export default function ShipmaxxFollowup() {
                       <><svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg> QUICK SEND TO VERIFICATION</>
                     )}
                   </button>
+
+                  {/* No Medicine Needed / Stop Follow-up Button */}
+                  {!selected.sent_to_verification && (
+                    selected.not_interested ? (
+                      <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 flex flex-col sm:flex-row items-center justify-between gap-2">
+                        <div className="text-xs font-bold text-rose-800">
+                          ✕ Marked as <span className="font-black">No Medicine Needed</span>
+                          {selected.not_interested_reason ? ` — ${selected.not_interested_reason}` : ''}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleNotInterested(selected._id, false)}
+                          disabled={doneLoading === String(selected._id)}
+                          className="px-3.5 py-1.5 rounded-lg bg-white text-rose-700 border border-rose-300 hover:bg-rose-600 hover:text-white text-[10px] font-black uppercase tracking-widest transition-all disabled:opacity-50 cursor-pointer shrink-0"
+                        >
+                          {doneLoading === String(selected._id) ? 'WAIT...' : 'RESTORE FOLLOW-UP'}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleToggleNotInterested(selected._id, true)}
+                        disabled={doneLoading === String(selected._id)}
+                        className="w-full py-3 text-xs font-black rounded-xl transition-all uppercase tracking-widest flex items-center justify-center gap-2 bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-600 hover:text-white active:scale-[0.98] disabled:opacity-50 cursor-pointer"
+                      >
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M18.364 18.364A9 9 0 0 0 5.636 5.636m12.728 12.728A9 9 0 0 1 5.636 5.636m12.728 12.728L5.636 5.636" />
+                        </svg>
+                        {doneLoading === String(selected._id) ? 'PROCESSING...' : 'NO MEDICINE NEEDED (STOP FOLLOW-UP)'}
+                      </button>
+                    )
+                  )}
                 </div>
               </div>
             </div>
@@ -2342,6 +2624,192 @@ export default function ShipmaxxFollowup() {
           </div>
         </div>
       )}
+      {/* ── Auto-Distribute Percentage Modal ── */}
+      {autoDistModalOpen && (() => {
+        const visibleStaff = supportStaffList.filter(s => distDepartment === 'all' || isDeptMatch(s.departments, distDepartment));
+        const totalPct = visibleStaff.reduce((sum, s) => sum + (Number(distAllocations[s._id]) || 0), 0);
+        const pendingOrdersPool = all.filter(o => {
+          if (o.followup_done || o.sent_to_verification) return false;
+          if (distDepartment !== 'all' && !isDeptMatch([distDepartment], o.department)) return false;
+          if (!distReassignAll && o.support_staff) return false;
+          return true;
+        });
+        const targetCount = pendingOrdersPool.length;
+
+        return (
+          <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+            <div className="bg-white rounded-[2rem] w-full max-w-xl overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
+              <div className="px-6 py-5 border-b border-indigo-100 flex items-center justify-between bg-gradient-to-r from-indigo-600 to-violet-600 text-white">
+                <div>
+                  <h3 className="text-lg font-black tracking-tight">Support Follow-up Distribution</h3>
+                  <p className="text-xs text-indigo-100 font-medium mt-0.5">Set percentage (%) for each support staff to distribute follow-ups</p>
+                </div>
+                <button onClick={() => setAutoDistModalOpen(false)} className="w-8 h-8 flex items-center justify-center rounded-full bg-white/20 hover:bg-white/30 text-white transition-colors cursor-pointer">
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
+                </button>
+              </div>
+
+              <form id="smx-autodist-form" onSubmit={handleAutoAssignSubmit} className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4">
+                {/* Controls row: Department & Equal Split */}
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-gray-50 p-3 rounded-2xl border border-gray-100">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] font-black uppercase tracking-widest text-gray-500">Dept:</span>
+                    <select
+                      value={distDepartment}
+                      onChange={e => setDistDepartment(e.target.value)}
+                      className="px-2.5 py-1.5 rounded-xl border border-gray-200 bg-white text-xs font-bold text-gray-700 outline-none cursor-pointer"
+                    >
+                      <option value="all">All Departments</option>
+                      <option value="migraine">Migraine Only</option>
+                      <option value="piles">Piles Only</option>
+                    </select>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => applyEqualSplit(true)}
+                      className="px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-bold transition cursor-pointer"
+                    >
+                      Equal (Present)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyEqualSplit(false)}
+                      className="px-2.5 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-bold transition cursor-pointer"
+                    >
+                      Equal (All)
+                    </button>
+                  </div>
+                </div>
+
+                {/* Staff Percentage List */}
+                {visibleStaff.length === 0 ? (
+                  <div className="text-center py-8 text-sm font-bold text-gray-400">No support staff found for this department.</div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {visibleStaff.map((s, idx) => {
+                      const pct = Number(distAllocations[s._id] ?? 0);
+                      const currentAssigned = all.filter(o => !o.followup_done && !o.sent_to_verification && String(o.support_staff?._id || o.support_staff) === String(s._id)).length;
+                      const estCount = totalPct > 0 ? Math.round((pct / totalPct) * targetCount) : 0;
+
+                      return (
+                        <div key={s._id} className="p-3.5 rounded-2xl border border-gray-100 bg-white shadow-2xs hover:border-indigo-200 transition space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className={`w-9 h-9 rounded-xl bg-gradient-to-br ${ROLE_GRADIENT[idx % ROLE_GRADIENT.length]} flex items-center justify-center text-white text-xs font-black shrink-0`}>
+                                {initials(s.name)}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-sm font-bold text-gray-800 truncate">{s.name}</span>
+                                  <span className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${s.isPresentToday ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-100 text-gray-500'}`}>
+                                    {s.isPresentToday ? 'Present' : 'Offline'}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                                  {(s.departments || []).map(d => (
+                                    <span key={d} className={`px-1.5 py-0.2 rounded text-[9px] font-black uppercase ${d === 'piles' ? 'bg-amber-50 text-amber-700 border border-amber-200' : 'bg-sky-50 text-sky-700 border border-sky-200'}`}>
+                                      {d}
+                                    </span>
+                                  ))}
+                                  <span className="text-[10px] font-semibold text-gray-400">Current: {currentAssigned}</span>
+                                  {targetCount > 0 && (
+                                    <span className="text-[10px] font-bold text-indigo-600">• Est: ~{estCount}</span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <input
+                                type="number"
+                                min="0"
+                                max="100"
+                                value={distAllocations[s._id] ?? 0}
+                                onChange={e => {
+                                  const val = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                                  setDistAllocations(prev => ({ ...prev, [s._id]: val }));
+                                }}
+                                className="w-16 text-center border border-gray-200 rounded-xl py-1.5 text-sm font-black text-gray-900 bg-gray-50 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                              />
+                              <span className="text-xs font-black text-gray-500">%</span>
+                            </div>
+                          </div>
+
+                          <input
+                            type="range"
+                            min="0"
+                            max="100"
+                            step="5"
+                            value={pct}
+                            onChange={e => setDistAllocations(prev => ({ ...prev, [s._id]: Number(e.target.value) }))}
+                            className="w-full accent-indigo-600 h-1.5 bg-gray-100 rounded-lg cursor-pointer"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Total & Mode Toggle */}
+                <div className="bg-gray-50 rounded-2xl p-3.5 border border-gray-100 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-gray-600">Total Allocation</span>
+                    <div className="flex items-center gap-2">
+                      <span className={`px-2.5 py-1 rounded-lg text-xs font-black ${
+                        totalPct === 100
+                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                          : totalPct === 0
+                            ? 'bg-rose-100 text-rose-700 border border-rose-200'
+                            : 'bg-amber-100 text-amber-800 border border-amber-200'
+                      }`}>
+                        {totalPct}%
+                      </span>
+                      {totalPct !== 100 && totalPct > 0 && (
+                        <span className="text-[10px] font-bold text-amber-700">(Auto-normalized proportionally)</span>
+                      )}
+                    </div>
+                  </div>
+
+                  <label className="flex items-center gap-2.5 cursor-pointer pt-2 border-t border-gray-200/70">
+                    <input
+                      type="checkbox"
+                      checked={distReassignAll}
+                      onChange={e => setDistReassignAll(e.target.checked)}
+                      className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                    />
+                    <span className="text-xs font-bold text-gray-700">
+                      Re-distribute ALL pending follow-ups ({all.filter(o => !o.followup_done && !o.sent_to_verification && (distDepartment === 'all' || isDeptMatch([distDepartment], o.department))).length})
+                      <span className="block text-[10px] font-medium text-gray-400">
+                        Unchecked = only unassigned / offline-staff follow-ups ({all.filter(o => !o.followup_done && !o.sent_to_verification && !o.support_staff && (distDepartment === 'all' || isDeptMatch([distDepartment], o.department))).length} unassigned)
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              </form>
+
+              <div className="px-6 py-4 border-t border-gray-100 bg-gray-50 flex gap-3">
+                <button
+                  type="button"
+                  onClick={() => setAutoDistModalOpen(false)}
+                  className="flex-1 py-3 rounded-xl text-sm font-bold text-gray-600 bg-white border border-gray-200 hover:bg-gray-50 transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  form="smx-autodist-form"
+                  disabled={autoAssigning || totalPct <= 0}
+                  className="flex-1 py-3 rounded-xl text-sm font-bold text-white shadow-md transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+                  style={{ background: 'linear-gradient(135deg, #4f46e5, #7c3aed)' }}
+                >
+                  {autoAssigning ? 'Distributing...' : 'Save & Distribute'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
